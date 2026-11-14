@@ -1,0 +1,27 @@
+# {{ ansible_managed | default('由 k8s-prep 生成，请勿手工编辑') }}
+# 生成于 run_id={{ prep_run_id }}   模式={{ time_ntp_mode }}
+{% if time_ntp_mode == 'local' and inventory_hostname in (groups['ntp_server'] | default([])) %}
+# 本机是内网时间源：向上游取时，同时对内网提供授时
+{% for s in time_ntp_upstreams %}
+server {{ s }} iburst
+{% endfor %}
+allow {{ time_ntp_allow_cidr }}
+local stratum 10
+{% elif time_ntp_mode == 'local' %}
+# 内网时间客户端：只信任内网时间源
+server {{ time_ntp_server_ip }} iburst
+{% else %}
+# external 模式：直接指向上游
+{% for s in time_ntp_upstreams %}
+server {{ s }} iburst
+{% endfor %}
+{% if time_ntp_fallback_public | default(true) | bool %}
+# 公网兜底（纯内网环境请把 time_ntp_fallback_public 置为 false）
+pool ntp.aliyun.com iburst
+{% endif %}
+{% endif %}
+
+driftfile /var/lib/chrony/drift
+# 前 3 次校时允许大步长跳变：离线环境上电后时钟可能偏几分钟甚至更多
+makestep 1.0 3
+rtcsync

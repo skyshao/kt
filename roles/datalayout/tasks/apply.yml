@@ -1,0 +1,215 @@
+---
+# ============================================================================
+# 容器数据落位落地。三种方式互斥，由 datalayout_mode 决定。
+# 共同前提：数据盘已挂载且空间够、当前没有容器在跑（否则要 --yes 明确接受中断）。
+# ============================================================================
+- name: 未启用落位调整
+  ansible.builtin.debug:
+    msg: "datalayout_mode=none，只做检查不做改动。要落地请改 group_vars/all.yml 后执行 apply datalayout --yes"
+  when: (datalayout_mode | default('none')) == 'none'
+
+- name: 落位前置校验
+  ansible.builtin.assert:
+    that:
+      - (probe['data_mounted'] | default('no')) == 'yes'
+      - (probe['data_avail_gb'] | default(0) | int) >= (datalayout_min_free_gb | default(20) | int)
+    fail_msg: >-
+      {{ inventory_hostname }} 不满足落位条件：数据盘 {{ probe['data_root'] | default('/data') }}
+      mounted={{ probe['data_mounted'] | default('no') }}，可用 {{ probe['data_avail_gb'] | default(0) }}G。
+      请先完成数据盘（./k8s-prep apply datadisk）。
+    quiet: true
+  when: (datalayout_mode | default('none')) != 'none'
+
+- name: 有容器在跑时必须明确确认会中断
+  ansible.builtin.assert:
+    that:
+      - prep_confirm | default(false) | bool
+    fail_msg: >-
+      {{ inventory_hostname }} 当前有 {{ probe['running_pods'] | default(0) }} 个容器在运行，
+      切换数据目录需要重启容器运行时，会中断业务。确认接受请加 --yes。
+    quiet: true
+  when:
+    - (datalayout_mode | default('none')) != 'none'
+    - (probe['running_pods'] | default(0) | int) > 0
+
+- name: 备份落位相关配置
+  ansible.builtin.include_tasks: "{{ playbook_dir }}/lib/tasks/backup.yml"
+  vars:
+    backup_service: datalayout
+    backup_files:
+      - /etc/fstab
+      - /etc/containerd/config.toml
+      - /etc/docker/daemon.json
+  when: (datalayout_mode | default('none')) != 'none'
+
+# ---------------------------------------------------------------- native
+- name: 方案 native：改 containerd 的 root 指向数据盘
+  when: (datalayout_mode | default('none')) == 'native'
+  block:
+    - name: native | 确认 containerd 已安装
+      ansible.builtin.assert:
+        that:
+          - (probe['containerd_bin'] | default('none')) != 'none'
+          - (probe['containerd_bin'] | default('none')) != ''
+        fail_msg: >-
+          containerd 尚未安装，native 方式没有可改的配置。
+          两种选择：等 KubeKey 装完再执行一次 ./k8s-prep apply datalayout，或改用 bind 方式。
+        quiet: true
+
+    - name: native | 创建数据盘上的目录
+      ansible.builtin.file:
+        path: "{{ probe['data_root'] | default('/data') }}/{{ item }}"
+        state: directory
+        mode: '0711'
+      loop:
+        - containerd
+        - kubelet
+
+    - name: native | 设置 containerd 的 root
+      ansible.builtin.lineinfile:
+        path: /etc/containerd/config.toml
+        regexp: '^\s*root\s*='
+        line: 'root = "{{ _dataroot }}/containerd"'
+        insertafter: '^\s*version\s*=\s*[0-9]+'
+        backup: true
+      vars:
+        _dataroot: "{{ probe['data_root'] | default('/data') }}"
+      notify: 重启 containerd
+
+    - name: native | docker 的 data-root 需人工确认（避免破坏现场自定义配置）
+      ansible.builtin.debug:
+        msg: >-
+          {% if (probe['docker_bin'] | default('none')) != 'none' %}
+          检测到 docker（data-root 当前为 {{ probe['docker_data_root'] | default('默认 /var/lib/docker') }}）。
+          自动改 daemon.json 容易覆盖现场其它配置，本工具不代改；如需迁移请把 "data-root"
+          指向 {{ probe['data_root'] | default('/data') }}/docker 后重启 docker。
+          {% else %}
+          未安装 docker，无需处理。
+          {% endif %}
+
+# ---------------------------------------------------------------- bind
+- name: 方案 bind：用 fstab bind mount
+  when: (datalayout_mode | default('none')) == 'bind'
+  block:
+    - name: bind | 目标目录必须为空，否则挂载后会遮住原数据
+      ansible.builtin.assert:
+        that:
+          - (probe['containerd_has_data'] | default('no')) == 'no'
+        fail_msg: >-
+          /var/lib/containerd 已有数据。bind 挂载会把原数据遮住而不是迁走。
+          请先人工迁移，或改用 native 方式（改配置指向，不需要搬数据）。
+        quiet: true
+
+    - name: bind | 创建数据盘上的目录
+      ansible.builtin.file:
+        path: "{{ probe['data_root'] | default('/data') }}/{{ item }}"
+        state: directory
+        mode: '0711'
+      loop:
+        - containerd
+        - docker
+        - kubelet
+
+    - name: bind | 停止容器运行时（避免目标目录被占用导致挂载失败）
+      ansible.builtin.systemd:
+        name: "{{ item }}"
+        state: stopped
+      loop:
+        - containerd
+        - docker
+      when:
+        - not ansible_check_mode
+        - (probe[item ~ '_active'] | default('inactive')) == 'active'
+
+    - name: bind | 写 fstab bind 条目
+      ansible.builtin.lineinfile:
+        path: /etc/fstab
+        line: "{{ probe['data_root'] | default('/data') }}/{{ item }} {{ datalayout_targets[item] }} none bind 0 0"
+        regexp: '^\S+\s+{{ datalayout_targets[item] | regex_escape }}\s'
+        state: present
+        backup: true
+      loop:
+        - containerd
+        - docker
+        - kubelet
+
+    - name: bind | 挂载
+      ansible.posix.mount:
+        path: "{{ datalayout_targets[item] }}"
+        src: "{{ probe['data_root'] | default('/data') }}/{{ item }}"
+        fstype: none
+        opts: bind
+        state: mounted
+      loop:
+        - containerd
+        - docker
+        - kubelet
+      when: not ansible_check_mode
+
+    - name: bind | 启动容器运行时
+      ansible.builtin.systemd:
+        name: "{{ item }}"
+        state: started
+      loop:
+        - containerd
+        - docker
+      when:
+        - not ansible_check_mode
+        - (probe[item ~ '_active'] | default('inactive')) == 'active'
+
+    - name: bind | 复核挂载
+      ansible.builtin.command: "findmnt -n -o TARGET,SOURCE,FSTYPE,OPTIONS {{ datalayout_targets[item] }}"
+      loop:
+        - containerd
+        - docker
+        - kubelet
+      register: _bind_verify
+      changed_when: false
+      failed_when: false
+      when: not ansible_check_mode
+
+# ---------------------------------------------------------------- symlink
+- name: 方案 symlink：软链接（兼容旧做法，有已知风险）
+  when: (datalayout_mode | default('none')) == 'symlink'
+  block:
+    - name: symlink | 目标目录必须为空，本工具不代搬数据
+      ansible.builtin.assert:
+        that:
+          - (probe['containerd_type'] | default('missing')) == 'missing' or (probe['containerd_has_data'] | default('no')) == 'no'
+        fail_msg: >-
+          /var/lib/containerd 已有数据，symlink 方式需要先迁移数据。
+          本工具不代做数据搬迁（搬错代价太大）。建议改用 native（改 root 指向，不需要搬）。
+          如坚持软链：人工 mv 后再执行一次。
+        quiet: true
+
+    - name: symlink | 创建数据盘上的目录
+      ansible.builtin.file:
+        path: "{{ probe['data_root'] | default('/data') }}/containerd"
+        state: directory
+        mode: '0711'
+
+    - name: symlink | 清理空的旧目录
+      ansible.builtin.file:
+        path: "{{ datalayout_targets.containerd }}"
+        state: absent
+      when: (probe['containerd_type'] | default('missing')) == 'dir'
+
+    - name: symlink | 建立软链接
+      ansible.builtin.file:
+        src: "{{ probe['data_root'] | default('/data') }}/containerd"
+        dest: "{{ datalayout_targets.containerd }}"
+        state: link
+        force: true
+
+    - name: symlink | 提示已知风险
+      ansible.builtin.debug:
+        msg:
+          - "已建立软链：{{ datalayout_targets.containerd }} -> {{ probe['data_root'] | default('/data') }}/containerd"
+          - "注意：容器运行时必须晚于数据盘挂载启动。请确认 /etc/fstab 中数据盘条目带 nofail 且"
+          - "      containerd.service 有 RequiresMountsFor={{ probe['data_root'] | default('/data') }}"
+          - "      否则重启后数据可能又写回系统盘。更推荐 native 方式。"
+
+- name: 输出落位结果
+  ansible.builtin.debug:
+    msg: "{{ inventory_hostname }}：datalayout_mode={{ datalayout_mode }}，数据根={{ probe['data_root'] | default('/data') }}"
+  when: (datalayout_mode | default('none')) != 'none'

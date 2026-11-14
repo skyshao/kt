@@ -1,0 +1,87 @@
+#!/usr/bin/env bash
+# ============================================================================
+# 批量分发文件到节点（check 场景是「拷检查脚本」，apply 场景是「拷介质」）。
+# ============================================================================
+set -Eeuo pipefail
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+source ./lib/common.sh
+
+usage() {
+  cat <<'EOF'
+用法: ./k8s-prep cp <本地路径> <远端路径> [选项]
+
+  -g, --group GROUP    目标组（默认 all）
+  -l, --limit PATTERN  限定主机
+  -m, --mode MODE      远端权限，如 0644 / 0755
+  -o, --owner USER     远端属主
+  -b, --become         提权（写 /etc 等目录时需要）
+      --backup         覆盖前在远端留 .bak（控制机侧备份请用 apply）
+  -f, --forks N        并发数
+      --list-hosts     只列出目标主机
+
+示例:
+  ./k8s-prep cp ./files/probe.sh /tmp/probe.sh -m 0755
+  ./k8s-prep cp ./conf/chrony.conf /etc/chrony.conf -b --backup -g all
+EOF
+}
+
+SRC=""; DEST=""; GROUP="all"; LIMIT=""; MODE=""; OWNER=""; FORKS=""
+BECOME=false; REMOTE_BACKUP=false; LIST_ONLY=false
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    -g|--group)     GROUP="$2"; shift 2 ;;
+    -l|--limit)     LIMIT="$2"; shift 2 ;;
+    -m|--mode)      MODE="$2"; shift 2 ;;
+    -o|--owner)     OWNER="$2"; shift 2 ;;
+    -f|--forks)     FORKS="$2"; shift 2 ;;
+    -b|--become)    BECOME=true; shift ;;
+    --backup)       REMOTE_BACKUP=true; shift ;;
+    --list-hosts)   LIST_ONLY=true; shift ;;
+    -h|--help)      usage; exit 0 ;;
+    -*)             die "未知选项：$1" ;;
+    *)
+      if   [[ -z "$SRC"  ]]; then SRC="$1"
+      elif [[ -z "$DEST" ]]; then DEST="$1"
+      else die "多余参数：$1"
+      fi
+      shift ;;
+  esac
+done
+
+[[ -n "$SRC" && -n "$DEST" ]] || { usage; exit 1; }
+[[ -e "$SRC" ]] || die "本地路径不存在：$SRC"
+
+jesc() { printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'; }
+
+ARGS="{\"src\":\"$(jesc "$(realpath "$SRC")")\",\"dest\":\"$(jesc "$DEST")\""
+[[ -n "$MODE"  ]] && ARGS+=",\"mode\":\"$(jesc "$MODE")\""
+[[ -n "$OWNER" ]] && ARGS+=",\"owner\":\"$(jesc "$OWNER")\""
+$REMOTE_BACKUP && ARGS+=",\"backup\":true"
+ARGS+="}"
+
+require_ansible
+require_inventory
+require_vault
+ensure_vault_password
+mapfile -t VAULT_ARGS < <(vault_args)
+
+CMD=(ansible -i "$K8SPREP_INVENTORY" "$GROUP" "${VAULT_ARGS[@]}")
+[[ -n "$LIMIT"  ]] && CMD+=(--limit "$LIMIT")
+[[ -n "$FORKS"  ]] && CMD+=(--forks "$FORKS")
+$BECOME && CMD+=(--become)
+
+if $LIST_ONLY; then
+  CMD+=(--list-hosts)
+  exec "${CMD[@]}"
+fi
+
+CMD+=(-m copy -a "$ARGS")
+LOG_FILE="${K8SPREP_ROOT}/logs/cp-${K8SPREP_RUN_ID}.log"
+info "分发：${SRC}  ->  ${GROUP}:${DEST}"
+set +e
+"${CMD[@]}" 2>&1 | tee "$LOG_FILE"
+RC=${PIPESTATUS[0]}
+set -e
+[[ $RC -eq 0 ]] || die "分发失败（rc=${RC}），日志：${LOG_FILE}"
+info "分发完成 ✓"

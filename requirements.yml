@@ -1,0 +1,14 @@
+---
+# 依赖的 Ansible Collection
+#   ansible.posix     -> mount（fstab 挂载）
+#   community.general -> filesystem / lvg / lvol / timezone
+#
+# 在线：ansible-galaxy collection install -r requirements.yml
+# 离线：在可联网机器上 ansible-galaxy collection download -r requirements.yml -p ./collections
+#       再把 collections/ 整个目录拷到控制机，用
+#       ansible-galaxy collection install ./collections/*.tar.gz
+collections:
+  - name: ansible.posix
+    version: ">=1.5.0"
+  - name: community.general
+    version: ">=8.0.0"

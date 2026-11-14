@@ -1,0 +1,6 @@
+---
+- name: 重启 systemd-resolved
+  ansible.builtin.systemd:
+    name: systemd-resolved
+    state: restarted
+  when: not ansible_check_mode

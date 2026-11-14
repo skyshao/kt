@@ -1,0 +1,7 @@
+---
+# 时钟与 NTP 参数的默认值；可被 group_vars/all.yml 覆盖
+time_chrony_conf: "{{ probe['ntp_conf'] | default('/etc/chrony.conf', true) }}"
+time_ntp_server_ip: >-
+  {{ (hostvars[(groups['ntp_server'] | default([]) | first)].ansible_host
+      if (groups['ntp_server'] | default([]) | length) > 0
+      else (hostvars[groups['all'][0]].ansible_host | default('127.0.0.1'))) }}

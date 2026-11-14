@@ -1,0 +1,113 @@
+---
+# ============================================================================
+# DNS 检查。KubeKey 把节点的 /etc/resolv.conf 直接作为 kubelet 的 resolv-conf，
+# 因此这里的问题会推迟到「Pod 里域名解析失败」才暴露，必须提前看。
+# ============================================================================
+- name: 计算需要验证的域名
+  ansible.builtin.set_fact:
+    _dns_names: >-
+      {{ ([runtime_registry_host] if (runtime_registry_host | default('') | length) > 0 else [])
+         + (dns_check_names | default([]))
+         + ((groups['all'] | sort) if dns_check_peers | default(true) | bool else []) }}
+
+- name: 采集 DNS 现状
+  ansible.builtin.include_tasks: "{{ playbook_dir }}/lib/tasks/probe.yml"
+  vars:
+    probe_script: dns_probe.sh
+    probe_env:
+      K8SPREP_NAMES: "{{ _dns_names | unique | join(' ') }}"
+
+- name: 初始化结论列表
+  ansible.builtin.set_fact:
+    _cf: []
+
+- name: "判定 | resolv.conf 存在性"
+  ansible.builtin.set_fact:
+    _cf: >-
+      {{ _cf + [{
+           'level': ('ok' if (probe['resolv_exists'] | default('no')) == 'yes' else 'fail'),
+           'item': '/etc/resolv.conf',
+           'detail': ('存在' ~ ('（软链 -> ' ~ (probe['resolv_target'] | default('')) ~ '）' if (probe['resolv_symlink'] | default('no')) == 'yes' else '（普通文件）')
+                      if (probe['resolv_exists'] | default('no')) == 'yes'
+                      else '不存在  ← kubelet 需要它作为 resolv-conf，必须存在')
+         }] }}
+
+- name: "判定 | nameserver 数量与地址"
+  ansible.builtin.set_fact:
+    _cf: >-
+      {{ _cf + [{
+           'level': ('fail' if (probe['ns_count'] | default(0) | int) == 0 else 'ok'),
+           'item': 'nameserver',
+           'detail': '[' ~ (probe['nameservers'] | default('无')) ~ ']，共 ' ~ (probe['ns_count'] | default('0')) ~ ' 个'
+                     ~ (('  ← 超过 3 个时部分解析库只取前 3 个，实际生效的可能不是想要的顺序')
+                        if (probe['ns_count'] | default(0) | int) > 3 else '')
+                     ~ ('  ← 一个都没有，解析只能走 /etc/hosts' if (probe['ns_count'] | default(0) | int) == 0 else '')
+         }] }}
+
+- name: "判定 | 是否被 systemd-resolved stub 接管"
+  ansible.builtin.set_fact:
+    _cf: >-
+      {{ _cf + [{
+           'level': ('fail' if (probe['stub_resolver'] | default('no')) == 'yes' and (probe['resolved_active'] | default('')) != 'active'
+                    else ('warn' if (probe['stub_resolver'] | default('no')) == 'yes' and not (dns_allow_stub_resolver | default(false) | bool)
+                    else 'ok')),
+           'item': 'resolved stub',
+           'detail': (('使用了 127.0.0.53（systemd-resolved），服务状态=' ~ (probe['resolved_active'] | default('?'))
+                      ~ ('  ← 服务没跑，所有解析都会失败' if (probe['resolved_active'] | default('')) != 'active'
+                         else '  ← stub 模式下 /etc/resolv.conf 会被覆盖，kubelet 与容器内的解析行为容易不一致；如非必要建议改成直连 DNS'))
+                      if (probe['stub_resolver'] | default('no')) == 'yes'
+                      else '未使用 stub，解析行为直观')
+         }] }}
+
+- name: "判定 | nameserver 可达性"
+  ansible.builtin.set_fact:
+    _cf: >-
+      {{ _cf + [{
+           'level': ('warn' if (probe['ns_udp_ok'] | default('unknown')) == 'no' or (probe['ns_tcp_reachable'] | default('unknown')) == 'no' else 'ok'),
+           'item': 'DNS 可达性',
+           'detail': '首个 nameserver TCP53=' ~ (probe['ns_tcp_reachable'] | default('unknown'))
+                     ~ '，UDP 查询=' ~ (probe['ns_udp_ok'] | default('unknown'))
+                     ~ ('  ← 探测失败，可能只是没装 dig/nslookup，也可能真的不通，请人工确认'
+                        if (probe['ns_udp_ok'] | default('unknown')) == 'unknown' else '')
+         }] }}
+
+- name: "判定 | 关键域名解析"
+  ansible.builtin.set_fact:
+    _cf: >-
+      {{ _cf + [{
+           'level': ('fail' if (probe['resolve_fail'] | default('') | length) > 0 else 'ok'),
+           'item': '域名解析',
+           'detail': (('全部可解析：' ~ (probe['resolve_ok'] | default('')))
+                      if (probe['resolve_fail'] | default('') | length) == 0
+                      else ('无法解析：' ~ (probe['resolve_fail'] | default('')) ~ '  ← 内网仓库域名解析不了，节点拉不到镜像'))
+         }] }}
+
+- name: "判定 | nsswitch 解析顺序"
+  ansible.builtin.set_fact:
+    _cf: >-
+      {{ _cf + [{
+           'level': ('ok' if 'dns' in (probe['nsswitch_hosts'] | default('')) or 'files' in (probe['nsswitch_hosts'] | default('')) else 'warn'),
+           'item': 'nsswitch',
+           'detail': 'hosts: ' ~ (probe['nsswitch_hosts'] | default('未配置'))
+         }] }}
+
+- name: 记录 dns 结论
+  ansible.builtin.include_tasks: "{{ playbook_dir }}/lib/tasks/finding.yml"
+  vars:
+    finding_module: dns
+    finding_items: "{{ _cf }}"
+
+- name: 保存 DNS 事实
+  ansible.builtin.set_fact:
+    prep_dnsinfo:
+      nameservers: "{{ probe['nameservers'] | default('') }}"
+      stub: "{{ probe['stub_resolver'] | default('no') }}"
+      resolv_target: "{{ probe['resolv_target'] | default('') }}"
+      resolve_fail: "{{ probe['resolve_fail'] | default('') }}"
+
+- name: 输出 fail 级结论
+  ansible.builtin.debug:
+    msg: "✗ {{ inventory_hostname }}: {{ item.item }} — {{ item.detail }}"
+  loop: "{{ _cf | selectattr('level', 'equalto', 'fail') | list }}"
+  loop_control:
+    label: "{{ item.item }}"

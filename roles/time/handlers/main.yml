@@ -1,0 +1,8 @@
+---
+- name: 重启时间同步服务
+  ansible.builtin.systemd:
+    name: "{{ probe['ntp_impl'] | default('chronyd') }}"
+    state: restarted
+  when:
+    - not ansible_check_mode
+    - (probe['ntp_impl'] | default('none')) != 'none'

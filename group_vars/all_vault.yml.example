@@ -1,0 +1,56 @@
+---
+# ============================================================================
+# 加密登录台账（ansible-vault）
+#
+# 用法：
+#   ./k8s-prep init            # 由本模板生成 group_vars/all_vault.yml 并加密
+#   ./k8s-prep vault edit      # 填现场真实凭据
+#   ./k8s-prep vault check     # 确认已加密且口令可用
+#
+# 定位：
+#   这里存的是「控制机 -> 节点」的登录信息，用于从一台控制机批量下发。
+#   本工具**不会**修改节点 sshd 配置、也不在节点之间分发密钥，
+#   所以交付后节点之间的互信状态与交付前完全一致。
+#
+# 优先级：vault_credentials.<主机名> > vault_group_credentials.<组名> > vault_default_*
+# 每一项都可以只写需要覆盖的字段（user / password / become_password / port / key_file）。
+# ============================================================================
+
+# ---------------------------------------------------------------- 默认账号
+# 绝大多数机器账号一致时只改这里就够了
+vault_default_user: root
+vault_default_password: "CHANGE_ME_SSH_PASSWORD"
+vault_default_become_password: ""      # 用户是 root 时留空；非 root 需 sudo 口令
+vault_default_port: 22
+vault_default_key_file: ""             # 用密钥认证时填控制机上的私钥路径，如 /root/.ssh/id_rsa
+
+# ---------------------------------------------------------------- 按组覆盖
+# 多组同时命中时，取本文件中定义靠前的那个组
+vault_group_credentials: {}
+#  vault_group_credentials:
+#    k8s_master:
+#      user: root
+#      password: "master-password"
+#    gpu_ascend:
+#      user: admin
+#      password: "admin-password"
+#      become_password: "sudo-password"
+#      port: 2222
+
+# ---------------------------------------------------------------- 按主机覆盖
+# 单台机器账号/端口特殊时在这里精确指定，优先级最高
+vault_credentials: {}
+#  vault_credentials:
+#    bj-test-npu-910c-node01:
+#      user: root
+#      password: "node01-password"
+#    bj-test-ppu-node01:
+#      user: admin
+#      password: "ppu-password"
+#      become_password: "ppu-sudo"
+#      port: 22022
+
+# ---------------------------------------------------------------- 其它口令
+# 只用于「检查与提示」，本工具不会拿它去登录任何系统
+vault_registry_username: ""
+vault_registry_password: ""

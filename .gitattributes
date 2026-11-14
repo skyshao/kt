@@ -1,0 +1,35 @@
+# ============================================================================
+# 行尾与文件类型约定
+#
+# 这个工具最终跑在 Linux 控制机上，而现场常见的情况是「在 Windows 上编辑、
+# 拷到 Linux 上执行」。如果 shell 脚本被转成 CRLF，Linux 上会报
+#     bash: ./k8s-prep: /usr/bin/env: bad interpreter: No such file or directory
+# 或者
+#     $'\r': command not found
+# 所以这里强制全部文本用 LF，不依赖各人本地的 core.autocrlf 设置。
+# ============================================================================
+
+* text=auto eol=lf
+
+# 必须在 Linux 上执行的脚本：一律 LF
+k8s-prep            text eol=lf
+*.sh                text eol=lf
+*.j2                text eol=lf
+*.yml               text eol=lf
+*.yaml              text eol=lf
+*.md                text eol=lf
+*.txt               text eol=lf
+
+# 万一以后加了 Windows 侧脚本，单独放行
+*.bat               text eol=crlf
+*.cmd               text eol=crlf
+*.ps1               text eol=crlf
+
+# 二进制
+*.png               binary
+*.jpg               binary
+*.gif               binary
+*.gz                binary
+*.tar               binary
+*.tar.gz            binary
+*.zip               binary

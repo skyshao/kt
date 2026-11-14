@@ -1,0 +1,59 @@
+---
+# ============================================================================
+# 落地主机名与 /etc/hosts 解析块。改之前先备份到 backup/hosts/<主机>/<run_id>/
+# ============================================================================
+- name: 备份待修改的解析相关文件
+  ansible.builtin.include_tasks: "{{ playbook_dir }}/lib/tasks/backup.yml"
+  vars:
+    backup_service: hosts
+    backup_files:
+      - /etc/hosts
+      - /etc/hostname
+
+- name: 对齐主机名到清单名
+  ansible.builtin.hostname:
+    name: "{{ inventory_hostname }}"
+    use: systemd
+  when:
+    - hosts_set_hostname | default(true) | bool
+    - (probe['hostname'] | default('')) != inventory_hostname
+
+- name: 重建 systemd 的 hostname 记录（部分发行版改完不生效）
+  ansible.builtin.command: hostnamectl set-hostname {{ inventory_hostname }}
+  when:
+    - hosts_set_hostname | default(true) | bool
+    - (probe['hostname'] | default('')) != inventory_hostname
+    - not ansible_check_mode
+  changed_when: true
+
+- name: 写入全节点解析块（幂等，带标记）
+  ansible.builtin.blockinfile:
+    path: /etc/hosts
+    marker: "{{ hosts_manage_etc_hosts_marker }}"
+    block: "{{ lookup('template', _hosts_tpl) | trim }}"
+    mode: '0644'
+  vars:
+    _hosts_tpl: "{{ (role_path | default(playbook_dir)) ~ '/templates/hosts_block.j2' }}"
+  when: hosts_write_etc_hosts | default(true) | bool
+
+- name: 清理指向回环的本机名别名（避免 kubelet 上报 127.0.1.1）
+  ansible.builtin.lineinfile:
+    path: /etc/hosts
+    regexp: '^127\.\d+\.\d+\.\d+\s+.*\b{{ _host_alias }}\b'
+    state: absent
+  vars:
+    _host_alias: "{{ probe['hostname'] | default(inventory_hostname) }}"
+  when:
+    - hosts_write_etc_hosts | default(true) | bool
+    - (probe['hosts_loopback_alias'] | default('') | length) > 0
+
+- name: 校验写入结果
+  ansible.builtin.command: "getent hosts {{ inventory_hostname }}"
+  register: _hosts_verify
+  changed_when: false
+  failed_when: false
+  when: not ansible_check_mode
+
+- name: 输出解析结果
+  ansible.builtin.debug:
+    msg: "{{ inventory_hostname }} -> {{ _hosts_verify.stdout | default('演练模式，未写入') }}"

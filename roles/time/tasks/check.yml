@@ -1,0 +1,89 @@
+---
+# ============================================================================
+# 时区与时间同步检查。
+# 关注三件事：时区对不对、有没有在同步、偏了多少。
+# ============================================================================
+- name: 采集时间与 NTP 现状
+  ansible.builtin.include_tasks: "{{ playbook_dir }}/lib/tasks/probe.yml"
+  vars:
+    probe_script: time_probe.sh
+
+- name: 初始化结论列表
+  ansible.builtin.set_fact:
+    _cf: []
+
+- name: "判定 | 时区"
+  ansible.builtin.set_fact:
+    _cf: >-
+      {{ _cf + [{
+           'level': ('ok' if (probe['timezone'] | default('')) == timezone else 'warn'),
+           'item': '时区',
+           'detail': (probe['timezone'] | default('unknown')) ~ '（本地时间 ' ~ (probe['local_clock'] | default('?')) ~ '）'
+                     ~ ('' if (probe['timezone'] | default('')) == timezone else '  ← 期望 ' ~ timezone ~ '，可用 apply time 修正')
+         }] }}
+
+- name: "判定 | NTP 实现"
+  ansible.builtin.set_fact:
+    _cf: >-
+      {{ _cf + [{
+           'level': ('ok' if (probe['ntp_impl'] | default('none')) != 'none' else 'warn'),
+           'item': 'NTP 实现',
+           'detail': (probe['ntp_impl'] | default('none')) ~ '（active=' ~ (probe['ntp_active'] | default('?')) ~ '，enabled=' ~ (probe['ntp_enabled'] | default('?')) ~ '）'
+                     ~ ('  ← 未发现 chrony/ntpd/timesyncd，需先安装 chrony（本工具不代装）'
+                        if (probe['ntp_impl'] | default('none')) == 'none' else '')
+         }] }}
+
+- name: "判定 | 同步状态"
+  ansible.builtin.set_fact:
+    _cf: >-
+      {{ _cf + [{
+           'level': ('ok' if (probe['ntp_synced'] | default('unknown')) in ['yes', 'true', '1']
+                    else ('warn' if (probe['ntp_active'] | default('')) == 'active' else 'fail')),
+           'item': '同步状态',
+           'detail': 'NTPSynchronized=' ~ (probe['ntp_synced'] | default('unknown'))
+                     ~ ('' if (probe['ntp_synced'] | default('')) in ['yes', 'true', '1'] else '  ← 未同步；节点间时钟漂移会导致 etcd 选举抖动与证书校验异常')
+         }] }}
+
+- name: "判定 | 时钟偏移"
+  ansible.builtin.set_fact:
+    _cf: >-
+      {{ _cf + [{
+           'level': ('warn' if not (probe['ntp_offset_sec'] | default('unknown') is match('^-?[0-9.]+([eE][-+]?[0-9]+)?$'))
+                    else ('fail' if ((probe['ntp_offset_sec'] | float | abs) > (time_max_offset_sec | float))
+                    else ('warn' if ((probe['ntp_offset_sec'] | float | abs) > (time_max_offset_warn_sec | float)) else 'ok'))),
+           'item': '时钟偏移',
+           'detail': (probe['ntp_offset_sec'] | default('unknown')) ~ ' 秒（告警阈值 ' ~ time_max_offset_warn_sec ~ 's，失败阈值 ' ~ time_max_offset_sec ~ 's）'
+                     ~ ('  ← 无法获取偏移，请确认 ' ~ (probe['ntp_impl'] | default('NTP')) ~ ' 是否正常' if not (probe['ntp_offset_sec'] | default('unknown') is match('^-?[0-9.]+([eE][-+]?[0-9]+)?$')) else '')
+         }] }}
+
+- name: "判定 | 上游时间源"
+  ansible.builtin.set_fact:
+    _cf: >-
+      {{ _cf + [{
+           'level': ('ok' if (probe['ntp_conf_servers'] | default('') | length) > 0 or (probe['ntp_sources'] | default('') | length) > 0 else 'warn'),
+           'item': '上游时间源',
+           'detail': '配置声明 [' ~ (probe['ntp_conf_servers'] | default('无')) ~ ']，实际使用 [' ~ (probe['ntp_sources'] | default('未知')) ~ ']'
+                     ~ ('' if (probe['ntp_conf_servers'] | default('') | length) > 0 else '  ← 未配置上游，离线环境应指向内网 NTP')
+         }] }}
+
+- name: 记录 time 结论
+  ansible.builtin.include_tasks: "{{ playbook_dir }}/lib/tasks/finding.yml"
+  vars:
+    finding_module: time
+    finding_items: "{{ _cf }}"
+
+- name: 保存时间事实供报告使用
+  ansible.builtin.set_fact:
+    prep_timeinfo:
+      timezone: "{{ probe['timezone'] | default('') }}"
+      impl: "{{ probe['ntp_impl'] | default('') }}"
+      synced: "{{ probe['ntp_synced'] | default('') }}"
+      offset: "{{ probe['ntp_offset_sec'] | default('') }}"
+      conf: "{{ probe['ntp_conf'] | default('') }}"
+
+- name: 输出 fail 级结论（存在时立刻可见）
+  ansible.builtin.debug:
+    msg: "✗ {{ inventory_hostname }}: {{ item.item }} — {{ item.detail }}"
+  loop: "{{ _cf | selectattr('level', 'equalto', 'fail') | list }}"
+  loop_control:
+    label: "{{ item.item }}"

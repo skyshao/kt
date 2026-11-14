@@ -1,0 +1,4 @@
+---
+- import_tasks: check.yml
+- import_tasks: apply.yml
+  when: prep_mode | default('check') == 'apply'

@@ -1,0 +1,84 @@
+---
+# ============================================================================
+# k8s-prep 主编排：一个模块一个 play，play 的 tag 即模块名。
+#
+#   ./k8s-prep check               -> 全部 default 模块 + report
+#   ./k8s-prep check time,ports    -> 只跑两个模块 + report
+#   ./k8s-prep apply time          -> 只有支持 apply 的模块才允许
+#
+# 每个模块内部先跑只读采集（check.yml），再按 prep_mode 决定是否进入 apply.yml。
+# 所有 apply 动作在落盘前都会调用 lib/tasks/backup.yml 把原文件拉回 backup/。
+# ============================================================================
+
+- name: "模块 | 节点连通与登录台账"
+  hosts: all
+  gather_facts: false
+  tags: [connectivity]
+  roles:
+    - connectivity
+
+- name: "模块 | 主机名与节点解析"
+  hosts: all
+  gather_facts: false
+  tags: [hosts]
+  roles:
+    - hosts
+
+- name: "模块 | 时区与时间同步"
+  hosts: all
+  gather_facts: false
+  tags: [time]
+  roles:
+    - time
+
+- name: "模块 | 数据盘（高危，分批）"
+  hosts: all
+  gather_facts: false
+  serial: "{{ disk_batch_size | default('20%') }}"
+  any_errors_fatal: false
+  max_fail_percentage: 30
+  tags: [datadisk]
+  roles:
+    - datadisk
+
+- name: "模块 | 容器数据落位"
+  hosts: all
+  gather_facts: false
+  tags: [datalayout]
+  roles:
+    - datalayout
+
+- name: "模块 | 依赖包（只检查）"
+  hosts: all
+  gather_facts: false
+  tags: [deps]
+  roles:
+    - deps
+
+- name: "模块 | 容器运行时"
+  hosts: all
+  gather_facts: false
+  tags: [runtime]
+  roles:
+    - runtime
+
+- name: "模块 | DNS 解析"
+  hosts: all
+  gather_facts: false
+  tags: [dns]
+  roles:
+    - dns
+
+- name: "模块 | 端口占用与冲突"
+  hosts: all
+  gather_facts: false
+  tags: [ports]
+  roles:
+    - ports
+
+- name: "汇总报告"
+  hosts: all
+  gather_facts: false
+  tags: [report]
+  roles:
+    - report

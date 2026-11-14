@@ -1,0 +1,52 @@
+---
+# ============================================================================
+# 改文件前把原文件备份回控制机：
+#     backup/<服务>/<主机名>/<run_id>/<文件的绝对路径>
+# 例如 backup/time/bj-test-cpu-master01/20261114-093000/etc/chrony.conf
+#
+# 用「按服务 + 按主机 + 按 run」三段式，是为了交付后能回答三个问题：
+#   这台机器这个服务改过几次？每次改之前长什么样？能不能只回滚这一台这一项？
+#
+# vars:
+#   backup_service  服务名（与模块名一致，如 time / datadisk / dns）
+#   backup_files    远端绝对路径列表
+# ============================================================================
+- name: "备份 | 检查 {{ backup_service }} 待备份文件"
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop: "{{ backup_files }}"
+  register: _bk_stat
+  check_mode: false
+
+- name: "备份 | 拉回控制机 backup/{{ backup_service }}/{{ inventory_hostname }}/{{ prep_run_id }}"
+  ansible.builtin.fetch:
+    src: "{{ item.item }}"
+    dest: "{{ prep_backup_root }}/{{ backup_service }}/{{ inventory_hostname }}/{{ prep_run_id }}{{ item.item }}"
+    flat: true
+    fail_on_missing: false
+  loop: "{{ _bk_stat.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+  when: item.stat.exists | default(false)
+  check_mode: false
+
+- name: "备份 | 登记 MANIFEST（便于事后核对改了什么）"
+  ansible.builtin.lineinfile:
+    path: "{{ prep_backup_root }}/{{ backup_service }}/{{ inventory_hostname }}/{{ prep_run_id }}/MANIFEST.txt"
+    line: "{{ inventory_hostname }} {{ item.item }} size={{ item.stat.size | default(0) }} mtime={{ item.stat.mtime | default(0) }} run={{ prep_run_id }}"
+    create: true
+    mode: '0644'
+  loop: "{{ _bk_stat.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+  when: item.stat.exists | default(false)
+  delegate_to: localhost
+  become: false
+  check_mode: false
+
+- name: "备份 | 提示哪些文件本次不存在（无需备份）"
+  ansible.builtin.debug:
+    msg: "{{ _bk_absent | default([]) }}"
+  vars:
+    _bk_absent: "{{ _bk_stat.results | rejectattr('stat.exists') | map(attribute='item') | list }}"
+  when: (_bk_absent | default([])) | length > 0

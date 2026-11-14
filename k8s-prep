@@ -1,0 +1,279 @@
+#!/usr/bin/env bash
+# ============================================================================
+# k8s-prep —— K8s 安装前置检查与配置工具
+#
+# 定位：K8s（KubeKey）安装**之前**的依赖与前置工作。不安装 K8s、不部署业务平台。
+# 默认只做只读检查；需要改配置时必须显式用 apply，且改前一律备份到 backup/。
+#
+# 设计原则：
+#   - 不打通节点间 SSH 互信；登录信息全部放在 ansible-vault 加密台账里，
+#     从控制机直连每台节点，目标机的 sshd 配置不做任何改动。
+#   - 检查与配置分离：check 只读，apply 才落盘。
+#   - 模块化：新增能力 = 加一个 role + 在 modules/registry.yml 注册一行。
+# ============================================================================
+set -Eeuo pipefail
+cd "$(dirname "${BASH_SOURCE[0]}")"
+source ./lib/common.sh
+
+RAW_ARGS=("$@")
+
+usage() {
+  cat <<'EOF'
+用法: ./k8s-prep <命令> [选项]
+
+命令:
+  init                 首次初始化：生成 hosts.yml、加密登录台账、安装 collections
+  list [--long]        列出所有模块及其检查/配置能力
+  check [模块...]      只读检查（默认跑全部 default 模块），结束后自动生成报告
+  apply <模块>...      应用配置（落盘前自动备份到 backup/<服务>/<主机>/<run_id>/）
+  report               单独生成汇总报告（需与 check/apply 同一次执行才有完整数据）
+  exec                 批量执行命令（检查、改状态、跑脚本）
+  cp                   批量分发文件到节点
+  fetch                批量从节点收集文件
+  vault <子命令>       登录台账：init / edit / view / names / check / rekey / encrypt / decrypt
+  backup <子命令>      备份管理：list / show / restore
+  ping                 连通性与凭据快速验证
+  syntax               仅做 playbook 语法校验
+
+模块（详见 ./k8s-prep list）:
+  connectivity  节点连通与登录台账       hosts      主机名与节点解析
+  time          时区与时间同步           datadisk   数据盘
+  datalayout    容器数据落位             deps       依赖包（只检查）
+  runtime       容器运行时               dns        DNS 解析
+  ports         端口占用与冲突
+
+通用选项:
+  -i, --inventory FILE     主机清单（默认 inventory/hosts.yml）
+  -l, --limit PATTERN      只对部分主机执行（组名/主机名/通配符）
+  -f, --forks N            并发数（默认 ansible.cfg 的 50）
+  -e, --extra-vars K=V     追加变量（可重复）
+  -t, --tags TAGS          追加 tag
+      --no-report          check/apply 后不生成报告
+      --dry-run            演练模式（ansible --check，不改动任何节点）
+      --diff               显示文件差异
+      --list-hosts         只列出将影响的主机
+      --yes                通用高危确认（如数据落位切换）
+      --yes-wipe           数据盘初始化确认（datadisk apply 必需）
+      --force-reinit       允许 wipefs 清除已有签名（二次高危开关）
+      --strict             检查结果为 NO-GO 时直接失败（交接前用）
+  -v|-vv|-vvv              详细输出
+  -h, --help               本帮助
+
+Vault 口令（三选一，明文不落盘）:
+  1) 不设置 -> 交互询问一次，只存进程内存
+  2) export K8SPREP_VAULT_PASSWORD='xxx'
+  3) export K8SPREP_VAULT_PASS_FILE=/path/to/file   或   ./.vault_pass (chmod 600)
+
+典型流程:
+  ./k8s-prep init
+  ./k8s-prep check                                  # 全量体检，出报告
+  ./k8s-prep apply time                             # 只下发时间同步
+  ./k8s-prep check datadisk -l bj-test-cpu-master01 # 先看单台磁盘现状
+  ./k8s-prep apply datadisk --yes-wipe              # 确认后初始化数据盘
+  ./k8s-prep apply datalayout --yes                 # 容器数据落到数据盘
+  ./k8s-prep exec -g all -a 'ss -lntp | head'       # 批量执行
+  ./k8s-prep cp ./local.conf /etc/foo.conf -g k8s_master
+EOF
+}
+
+# ---------------------------------------------------------------- 参数解析
+CMD_=""
+MODULES_ARG=""
+INVENTORY="${K8SPREP_INVENTORY}"
+LIMIT=""
+FORKS=""
+TAGS_EXTRA=""
+EXTRA_VARS=()
+DRY_RUN=false
+DIFF=false
+LIST_HOSTS=false
+NO_REPORT=false
+STRICT=false
+YES=false
+YES_WIPE=false
+FORCE_REINIT=false
+VERBOSE=""
+POSARGS=()
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    -i|--inventory)  INVENTORY="$2"; shift 2 ;;
+    -l|--limit)      LIMIT="$2"; shift 2 ;;
+    -f|--forks)      FORKS="$2"; shift 2 ;;
+    -e|--extra-vars) EXTRA_VARS+=("$2"); shift 2 ;;
+    -t|--tags)       TAGS_EXTRA="$2"; shift 2 ;;
+    --no-report)     NO_REPORT=true; shift ;;
+    --dry-run)       DRY_RUN=true; shift ;;
+    --diff)          DIFF=true; shift ;;
+    --list-hosts)    LIST_HOSTS=true; shift ;;
+    --strict)        STRICT=true; shift ;;
+    --yes)           YES=true; shift ;;
+    --yes-wipe)      YES_WIPE=true; shift ;;
+    --force-reinit)  FORCE_REINIT=true; shift ;;
+    -v|-vv|-vvv|-vvvv) VERBOSE="$1"; shift ;;
+    -h|--help)       usage; exit 0 ;;
+    -*)              die "未知选项：$1（用 -h 查看帮助）" ;;
+    *)
+      if [[ -z "$CMD_" ]]; then CMD_="$1"; else POSARGS+=("$1"); fi
+      shift ;;
+  esac
+done
+
+[[ -n "$CMD_" ]] || { usage; exit 1; }
+K8SPREP_INVENTORY="$INVENTORY"
+export K8SPREP_INVENTORY
+
+# list 只用 python3，不要求装好 ansible（便于刚拿到工程时先看模块）
+if [[ "$CMD_" == "list" ]]; then
+  require_python
+  reg list "${POSARGS[@]}"
+  exit 0
+fi
+
+require_ansible
+prepare_dirs
+
+# ---------------------------------------------------------------- 子命令转发
+case "$CMD_" in
+  exec|cp|fetch|vault|backup)
+    exec bash "${K8SPREP_ROOT}/lib/cmd-${CMD_}.sh" "${RAW_ARGS[@]:1}"
+    ;;
+esac
+
+# ---------------------------------------------------------------- init
+if [[ "$CMD_" == "init" ]]; then
+  step "初始化 k8s-prep 工程"
+  if [[ ! -f inventory/hosts.yml ]]; then
+    cp inventory/hosts.yml.example inventory/hosts.yml
+    info "已生成 inventory/hosts.yml —— 请先按现场填写 IP / 分组 / 数据盘设备"
+  else
+    info "inventory/hosts.yml 已存在，保持不动"
+  fi
+  if [[ ! -f "$K8SPREP_VAULT_FILE" ]]; then
+    info "生成加密登录台账并设置 Vault 口令"
+    bash lib/cmd-vault.sh init
+  else
+    info "登录台账已存在，保持不动"
+  fi
+  step "安装 Ansible Collections"
+  ansible-galaxy collection install -r requirements.yml
+  info "完成。下一步：./k8s-prep vault edit 填入现场凭据，再 ./k8s-prep ping"
+  exit 0
+fi
+
+# ---------------------------------------------------------------- Vault 参数
+require_inventory
+require_vault
+ensure_vault_password
+mapfile -t VAULT_ARGS < <(vault_args)
+
+COMMON=(-i "$INVENTORY" "${VAULT_ARGS[@]}")
+[[ -n "$LIMIT" ]]   && COMMON+=(--limit "$LIMIT")
+[[ -n "$FORKS" ]]   && COMMON+=(--forks "$FORKS")
+[[ -n "$VERBOSE" ]] && COMMON+=("$VERBOSE")
+
+# ---------------------------------------------------------------- ping
+if [[ "$CMD_" == "ping" ]]; then
+  step "验证到所有节点的登录凭据"
+  exec ansible "${COMMON[@]}" all -m ping
+fi
+
+# ---------------------------------------------------------------- syntax
+if [[ "$CMD_" == "syntax" ]]; then
+  step "校验 playbook 语法"
+  exec ansible-playbook "${COMMON[@]}" site.yml --syntax-check -e "prep_run_id=${K8SPREP_RUN_ID}"
+fi
+
+# ---------------------------------------------------------------- report 单跑
+if [[ "$CMD_" == "report" ]]; then
+  step "生成汇总报告"
+  exec ansible-playbook "${COMMON[@]}" site.yml --tags report -e "prep_run_id=${K8SPREP_RUN_ID}"
+fi
+
+# ---------------------------------------------------------------- check / apply
+case "$CMD_" in
+  check)
+    if ((${#POSARGS[@]} > 0)); then
+      TAGS="$(normalize_modules "${POSARGS[*]}")"
+    else
+      TAGS="$(default_modules | paste -sd, -)"
+    fi
+    PREP_MODE=check
+    ;;
+  apply)
+    ((${#POSARGS[@]} > 0)) || die "apply 需要指定模块，例如：./k8s-prep apply time 或 apply time,datadisk"
+    REQ="$(normalize_modules "${POSARGS[*]}")"
+    IFS=',' read -r -a _mods <<< "$REQ"
+    TAGS=""
+    for m in "${_mods[@]}"; do
+      module_can_apply "$m" || die "模块 ${m} 不支持 apply（只做检查），请用 ./k8s-prep check ${m}"
+      TAGS="${TAGS:+$TAGS,}${m}"
+    done
+    PREP_MODE=apply
+    ;;
+  *)
+    die "未知命令：$CMD_（用 -h 查看帮助）"
+    ;;
+esac
+
+# 高危模块必须显式确认，避免一条命令把数据盘抹了
+if [[ "$PREP_MODE" == "apply" ]]; then
+  if [[ "$TAGS" == *datadisk* ]] && ! $YES_WIPE && ! $DRY_RUN; then
+    die "apply datadisk 会格式化数据盘，必须加 --yes-wipe 确认。
+  建议先执行：./k8s-prep check datadisk -l <灰度主机>"
+  fi
+  if [[ "$TAGS" == *datalayout* ]] && ! $YES && ! $DRY_RUN; then
+    die "apply datalayout 会改变容器数据目录位置，必须加 --yes 确认。"
+  fi
+fi
+
+[[ -n "$TAGS_EXTRA" ]] && TAGS="${TAGS},${TAGS_EXTRA}"
+$NO_REPORT || TAGS="${TAGS},report"
+
+EXTRA_VARS+=("prep_mode=${PREP_MODE}")
+EXTRA_VARS+=("prep_run_id=${K8SPREP_RUN_ID}")
+$YES_WIPE     && EXTRA_VARS+=("allow_disk_wipe=true")
+$FORCE_REINIT && EXTRA_VARS+=("disk_force_reinit=true")
+$YES          && EXTRA_VARS+=("prep_confirm=true")
+$STRICT       && EXTRA_VARS+=("prep_strict=true")
+
+LOG_FILE="${K8SPREP_ROOT}/logs/${PREP_MODE}-${K8SPREP_RUN_ID}.log"
+
+if $LIST_HOSTS; then
+  exec ansible-playbook "${COMMON[@]}" site.yml --list-hosts --tags "$TAGS" \
+       $(for ev in "${EXTRA_VARS[@]}"; do printf -- '-e %q ' "$ev"; done)
+fi
+
+step "模式：${PREP_MODE}    模块：${TAGS}"
+$DRY_RUN && warn "演练模式：只报告将要做的改动，不落盘"
+dim "run_id: ${K8SPREP_RUN_ID}    日志: ${LOG_FILE}"
+[[ -n "$LIMIT" ]] && dim "限定主机: ${LIMIT}"
+
+if [[ "$PREP_MODE" == "apply" && "$TAGS" == *datadisk* ]] && ! $DRY_RUN; then
+  warn "即将对配置了 data_disk_device 的主机做整盘初始化，先确认下列主机无误："
+  ansible "${COMMON[@]}" all -m debug -a "msg={{ inventory_hostname }} -> {{ data_disk_device | default('未配置') }}" \
+    --limit "${LIMIT:-all}" 2>/dev/null | grep -E '"(msg|ok|changed)"' | head -40 || true
+fi
+
+CMD=(ansible-playbook "${COMMON[@]}" site.yml --tags "$TAGS")
+for ev in "${EXTRA_VARS[@]}"; do CMD+=(-e "$ev"); done
+$DRY_RUN && CMD+=(--check)
+$DIFF    && CMD+=(--diff)
+
+set +e
+"${CMD[@]}" 2>&1 | tee "${LOG_FILE}"
+RC=${PIPESTATUS[0]}
+set -e
+
+if [[ $RC -ne 0 ]]; then
+  die "${PREP_MODE} 失败（rc=${RC}）
+  日志：${LOG_FILE}
+  报告：reports/prep-report-${K8SPREP_RUN_ID}.md"
+fi
+
+info "${PREP_MODE} 完成 ✓"
+dim "日志：${LOG_FILE}"
+dim "报告：reports/prep-report-${K8SPREP_RUN_ID}.md"
+if [[ "$PREP_MODE" == "apply" ]]; then
+  dim "备份：backup/<服务>/${K8SPREP_RUN_ID} 前的目录（按服务分目录，含 MANIFEST.txt）"
+fi

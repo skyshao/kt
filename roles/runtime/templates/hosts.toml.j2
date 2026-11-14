@@ -1,0 +1,13 @@
+# 由 k8s-prep 生成（run_id={{ prep_run_id }}）
+# containerd 会把 <certs.d>/<仓库域名>/hosts.toml 作为该仓库的客户端配置。
+server = "{{ runtime_registry_host }}"
+
+[host."{{ 'http' if runtime_registry_plain_http | default(true) | bool else 'https' }}://{{ runtime_registry_host }}"]
+  capabilities = ["pull", "resolve", "push"]
+{% if runtime_registry_plain_http | default(true) | bool %}
+  skip_verify = true
+{% endif %}
+{% if (vault_registry_username | default('') | length) > 0 %}
+  [host."{{ 'http' if runtime_registry_plain_http | default(true) | bool else 'https' }}://{{ runtime_registry_host }}".header]
+    authorization = "Basic {{ (vault_registry_username ~ ':' ~ vault_registry_password) | b64encode }}"
+{% endif %}

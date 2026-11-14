@@ -1,0 +1,69 @@
+---
+# ============================================================================
+# DNS 配置落地（默认关闭）。只在明确需要时改，且改前备份。
+# 若 /etc/resolv.conf 被 systemd-resolved 接管，直接写文件会在重启后被覆盖，
+# 所以这里改的是 resolved.conf，而不是硬覆盖 resolv.conf。
+# ============================================================================
+- name: 未启用 DNS 改写
+  ansible.builtin.debug:
+    msg: "dns_apply_nameservers=false，只检查不改动。"
+  when: not (dns_apply_nameservers | default(false) | bool)
+
+- name: 校验待写入的 DNS
+  ansible.builtin.assert:
+    that:
+      - (dns_nameservers | default([]) | length) > 0
+    fail_msg: "dns_apply_nameservers=true 但 dns_nameservers 为空"
+    quiet: true
+  when: dns_apply_nameservers | default(false) | bool
+
+- name: 备份解析配置
+  ansible.builtin.include_tasks: "{{ playbook_dir }}/lib/tasks/backup.yml"
+  vars:
+    backup_service: dns
+    backup_files:
+      - /etc/resolv.conf
+      - /etc/systemd/resolved.conf
+  when: dns_apply_nameservers | default(false) | bool
+
+- name: 走 systemd-resolved 时改其上游
+  ansible.builtin.copy:
+    content: |
+      # 由 k8s-prep 生成（run_id={{ prep_run_id }}）
+      [Resolve]
+      DNS={{ dns_nameservers | join(' ') }}
+      Domains=~
+    dest: /etc/systemd/resolved.conf
+    mode: '0644'
+    backup: true
+  notify: 重启 resolved
+  when:
+    - dns_apply_nameservers | default(false) | bool
+    - (probe['stub_resolver'] | default('no')) == 'yes'
+
+- name: 直连 DNS 时直接写 resolv.conf
+  ansible.builtin.copy:
+    content: |
+      # 由 k8s-prep 生成（run_id={{ prep_run_id }}）
+      {% for ns in dns_nameservers %}
+      nameserver {{ ns }}
+      {% endfor %}
+      options timeout:2 attempts:2 rotate
+    dest: /etc/resolv.conf
+    mode: '0644'
+    backup: true
+    follow: false
+  when:
+    - dns_apply_nameservers | default(false) | bool
+    - (probe['stub_resolver'] | default('no')) != 'yes'
+
+- name: 复核解析
+  ansible.builtin.command: "getent hosts {{ (runtime_registry_host if (runtime_registry_host | default('') | length) > 0 else (dns_check_names | default(['localhost']) | first)) }}"
+  register: _dns_verify
+  changed_when: false
+  failed_when: false
+  when: not ansible_check_mode
+
+- name: 输出复核结果
+  ansible.builtin.debug:
+    msg: "{{ _dns_verify.stdout | default('演练模式，未复核') }}"

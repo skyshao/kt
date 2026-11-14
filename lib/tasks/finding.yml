@@ -1,0 +1,14 @@
+---
+# ============================================================================
+# 记录检查结论（批量）。
+# vars:
+#   finding_module  模块名，如 time
+#   finding_items   列表，每项 { level: ok|warn|fail|info, item: 简短标题, detail: 说明 }
+# 结果追加到当前主机的 prep_findings，最后由 report 模块汇总。
+# ============================================================================
+- name: "记录 {{ finding_module }} 检查结论"
+  ansible.builtin.set_fact:
+    prep_findings: >-
+      {{ (prep_findings | default([]))
+         + (finding_items | map('combine', {'module': finding_module, 'host': inventory_hostname}) | list) }}
+  when: finding_items | default([]) | length > 0

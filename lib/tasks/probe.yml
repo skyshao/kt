@@ -1,0 +1,37 @@
+---
+# ============================================================================
+# 通用采集片段：执行 role 自带的只读脚本，得到 probe_raw（原始输出）与 probe（解析后的 dict）。
+# 脚本输出约定：每行 key=value，value 内不含换行（脚本自己会做转义）。
+#
+# 用法（在 role 内）：
+#   - ansible.builtin.include_tasks: "{{ playbook_dir }}/lib/tasks/probe.yml"
+#     vars:
+#       probe_script: time_probe.sh
+#       probe_env: { K8SPREP_XXX: "..." }     # 可选
+#
+# 脚本路径按 role_path 显式拼出，不依赖 lookup 的搜索顺序。
+# ============================================================================
+- name: "采集 | 执行只读脚本 {{ probe_script }}"
+  ansible.builtin.shell:
+    cmd: "{{ lookup('file', _probe_path) }}"
+    executable: /bin/bash
+  vars:
+    _probe_path: "{{ (role_path | default(playbook_dir)) ~ '/files/' ~ probe_script }}"
+  environment: "{{ probe_env | default({}) }}"
+  register: probe_raw
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: "采集 | 脚本执行异常时告警（不中断，由后续判定给结论）"
+  ansible.builtin.debug:
+    msg: "采集脚本 {{ probe_script }} 退出码 {{ probe_raw.rc }}：{{ probe_raw.stderr | default('') | truncate(300) }}"
+  when: probe_raw.rc | default(0) | int != 0
+
+- name: "采集 | 解析 key=value 结果"
+  ansible.builtin.set_fact:
+    probe: "{{ dict(_pk | zip(_pv)) }}"
+  vars:
+    _lines: "{{ probe_raw.stdout_lines | default([]) | select('search', '=') | list }}"
+    _pk: "{{ _lines | map('regex_replace', '=.*$', '') | list }}"
+    _pv: "{{ _lines | map('regex_replace', '^[^=]*=', '') | list }}"

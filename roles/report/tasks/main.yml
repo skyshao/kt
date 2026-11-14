@@ -1,0 +1,56 @@
+---
+# ============================================================================
+# 汇总报告：把各模块的 prep_findings 收成一份给人看的结论。
+# 报告落在 reports/prep-report-<run_id>.md，与本次执行的日志一一对应。
+# ============================================================================
+- name: 归一化本机结论（没跑过检查模块时兜底为空列表，便于统一汇总）
+  ansible.builtin.set_fact:
+    prep_findings: "{{ prep_findings | default([]) }}"
+
+- name: 创建报告目录
+  ansible.builtin.file:
+    path: "{{ prep_report_dir }}"
+    state: directory
+    mode: '0755'
+  delegate_to: localhost
+  become: false
+  run_once: true
+
+- name: 生成汇总报告
+  ansible.builtin.template:
+    src: report.md.j2
+    dest: "{{ prep_report_dir }}/prep-report-{{ prep_run_id }}.md"
+    mode: '0644'
+  delegate_to: localhost
+  become: false
+  run_once: true
+
+- name: 输出结论摘要
+  ansible.builtin.debug:
+    msg:
+      - "报告：reports/prep-report-{{ prep_run_id }}.md"
+      - "主机 {{ ansible_play_hosts | length }} 台，结论 {{ 'NO-GO' if (_fail_n | int) > 0 else 'GO' }}（阻塞 {{ _fail_n }} 项，告警 {{ _warn_n }} 项）"
+  delegate_to: localhost
+  become: false
+  run_once: true
+  vars:
+    _all: "{{ ansible_play_hosts | map('extract', hostvars, 'prep_findings') | flatten | list }}"
+    _fail_n: "{{ _all | selectattr('level', 'equalto', 'fail') | list | length }}"
+    _warn_n: "{{ _all | selectattr('level', 'equalto', 'warn') | list | length }}"
+
+- name: strict 模式下存在阻塞项则失败
+  ansible.builtin.assert:
+    that:
+      - (_fail_n | int) == 0
+    fail_msg: >-
+      发现 {{ _fail_n }} 项阻塞，交接未通过（--strict）。
+      详见 reports/prep-report-{{ prep_run_id }}.md
+    success_msg: "全部阻塞项已清零 ✓"
+    quiet: true
+  delegate_to: localhost
+  become: false
+  run_once: true
+  when: prep_strict | default(false) | bool
+  vars:
+    _all: "{{ ansible_play_hosts | map('extract', hostvars, 'prep_findings') | flatten | list }}"
+    _fail_n: "{{ _all | selectattr('level', 'equalto', 'fail') | list | length }}"

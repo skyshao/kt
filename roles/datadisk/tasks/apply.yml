@@ -1,0 +1,162 @@
+---
+# ============================================================================
+# 数据盘落地。所有动作都基于 check.yml 算出的 disk_plan，不做二次猜测。
+# 安全边界：
+#   - action=format 必须有 --yes-wipe（allow_disk_wipe=true），演练模式一律跳过
+#   - wipefs 必须额外带 --force-reinit
+#   - fstab 用 UUID + nofail，避免设备名漂移或换盘后系统起不来
+# ============================================================================
+- name: 未配置数据盘的主机跳过
+  ansible.builtin.debug:
+    msg: "{{ inventory_hostname }} 未配置 data_disk_device，跳过"
+  when: disk_plan.action == 'skip'
+
+- name: 存在阻断项的主机直接失败（不做任何碰盘动作）
+  ansible.builtin.fail:
+    msg: >-
+      {{ inventory_hostname }} 数据盘被阻断：{{ disk_plan.reason }}
+      本次未对磁盘做任何修改。请核对 inventory 的 data_disk_device（先 ./k8s-prep check datadisk）。
+  when: disk_plan.action == 'abort'
+
+- name: 已就绪的主机
+  ansible.builtin.debug:
+    msg: "{{ inventory_hostname }} 数据盘已就绪：{{ disk_plan.reason }}"
+  when: disk_plan.action == 'none'
+
+# ---------------------------------------------------------------- 前置校验
+- name: 初始化前的显式确认
+  ansible.builtin.assert:
+    that:
+      - allow_disk_wipe | bool
+    fail_msg: >-
+      即将初始化 {{ disk_plan.device }}（{{ disk_plan.reason }}），该操作会清除盘上全部数据。
+      确认无误请执行：./k8s-prep apply datadisk --yes-wipe
+    success_msg: "已确认允许初始化 {{ disk_plan.device }}"
+    quiet: true
+  when: disk_plan.action == 'format'
+
+- name: 校验切换模式所需的工具就绪
+  ansible.builtin.assert:
+    that:
+      - (probe['tool_pvcreate'] | default('no')) == 'yes' or (data_disk_mode | default('auto')) == 'fs'
+      - (probe['tool_mkfs'] | default('')) | length > 0
+    fail_msg: >-
+      缺少磁盘工具（pvcreate / mkfs.{{ data_disk_fs }}）。
+      本工具按约定不安装依赖包，请先装 lvm2 与 xfsprogs（或 e2fsprogs）后重试。
+    quiet: true
+  when: disk_plan.action == 'format'
+
+- name: 备份挂载配置
+  ansible.builtin.include_tasks: "{{ playbook_dir }}/lib/tasks/backup.yml"
+  vars:
+    backup_service: datadisk
+    backup_files:
+      - /etc/fstab
+  when: disk_plan.action in ['format', 'mount']
+
+# ---------------------------------------------------------------- 卸载与清理（仅 force_reinit）
+- name: 需要重做时先卸载目标挂载点
+  ansible.posix.mount:
+    path: "{{ disk_plan.mount }}"
+    state: unmounted
+  when:
+    - disk_force_reinit | default(false) | bool
+    - disk_plan.action == 'format'
+    - not ansible_check_mode
+
+- name: 清理旧文件系统签名（仅 --force-reinit，二次开关）
+  ansible.builtin.command: "wipefs -a {{ disk_plan.device }}"
+  when:
+    - disk_force_reinit | default(false) | bool
+    - disk_plan.action == 'format'
+    - not ansible_check_mode
+  register: _wipefs
+  changed_when: true
+
+# ---------------------------------------------------------------- 初始化
+- name: 初始化数据盘（LVM 或整盘文件系统）
+  when: disk_plan.action == 'format'
+  block:
+    - name: 模式 lvm：创建 PV / VG
+      community.general.lvg:
+        pvs: "{{ disk_plan.device }}"
+        vg: "{{ data_vg_name }}"
+        state: present
+      when: (data_disk_mode | default('auto')) in ['lvm', 'auto']
+
+    - name: 模式 lvm：创建 LV
+      community.general.lvol:
+        vg: "{{ data_vg_name }}"
+        lv: "{{ data_lv_name }}"
+        size: "{{ data_lv_size }}"
+        state: present
+      when: (data_disk_mode | default('auto')) in ['lvm', 'auto']
+
+    - name: 计算最终块设备
+      ansible.builtin.set_fact:
+        _disk_target: >-
+          {{ '/dev/' ~ data_vg_name ~ '/' ~ data_lv_name
+             if (data_disk_mode | default('auto')) in ['lvm', 'auto'] else disk_plan.device }}
+
+    - name: 创建文件系统（已存在则不重建；force 只在 --force-reinit 时传）
+      community.general.filesystem:
+        dev: "{{ _disk_target }}"
+        fstype: "{{ data_disk_fs }}"
+        force: "{{ disk_force_reinit | default(false) }}"
+
+# ---------------------------------------------------------------- 挂载
+- name: 计算挂载源（格式化时用新建的 LV/整盘，仅挂载时沿用盘上已有的 LV）
+  ansible.builtin.set_fact:
+    _mount_src_dev: >-
+      {{ ('/dev/' ~ data_vg_name ~ '/' ~ data_lv_name)
+         if disk_plan.action == 'format' and (data_disk_mode | default('auto')) in ['lvm', 'auto']
+         else (disk_plan.device
+               if disk_plan.action == 'format'
+         else ((probe['lv_path'] | default('') | split(',') | first)
+               if (probe['pv_vg'] | default('') | length) > 0 and (probe['lv_path'] | default('') | length) > 0
+         else disk_plan.device)) }}
+
+- name: 创建挂载目录
+  ansible.builtin.file:
+    path: "{{ disk_plan.mount }}"
+    state: directory
+    mode: '0755'
+  when: disk_plan.action in ['format', 'mount']
+
+- name: 读取设备 UUID（fstab 用 UUID 而非设备名）
+  ansible.builtin.command: "blkid -s UUID -o value {{ _mount_src_dev }}"
+  register: _blkid
+  changed_when: false
+  failed_when: false
+  when:
+    - disk_plan.action in ['format', 'mount']
+    - not ansible_check_mode
+
+- name: 挂载并登记 /etc/fstab
+  ansible.posix.mount:
+    path: "{{ disk_plan.mount }}"
+    src: "{{ 'UUID=' ~ (_blkid.stdout | default('') | trim) }}"
+    fstype: "{{ data_disk_fs }}"
+    opts: "{{ data_mount_opts }}"
+    state: mounted
+    dump: '0'
+    passno: '0'
+  when:
+    - disk_plan.action in ['format', 'mount']
+    - not ansible_check_mode
+    - (_blkid.stdout | default('') | trim) | length > 0
+
+- name: 复核挂载结果
+  ansible.builtin.command: "findmnt -n -o TARGET,SOURCE,FSTYPE,SIZE,AVAIL {{ disk_plan.mount }}"
+  register: _mount_verify
+  changed_when: false
+  failed_when: false
+  when:
+    - disk_plan.action in ['format', 'mount']
+    - not ansible_check_mode
+
+- name: 输出结果
+  ansible.builtin.debug:
+    msg:
+      - "{{ inventory_hostname }}：{{ _mount_verify.stdout | default('演练模式，未实际挂载') }}"
+      - "fstab: {{ 'UUID=' ~ (_blkid.stdout | default('') | trim) ~ ' ' ~ disk_plan.mount ~ ' ' ~ data_disk_fs ~ ' ' ~ data_mount_opts }}"

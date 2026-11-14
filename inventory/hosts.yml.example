@@ -1,0 +1,136 @@
+---
+# ============================================================================
+# 节点清单（示例按《Rise CAMP 部署手册》3.3.2 IP 规划整理，现场按实际改）
+#
+# 用法：cp inventory/hosts.yml.example inventory/hosts.yml
+#
+# 只需要改三处：
+#   1) ansible_host —— 管理网 IP（控制机从这里连过去）
+#   2) data_disk_device —— 数据盘整盘设备名；没有数据盘写 ""，该主机会自动跳过磁盘动作
+#   3) children 里各分组挂哪些机器
+#
+# 本文件不出现任何口令：账号信息在加密台账 group_vars/all_vault.yml 中维护。
+# 主机名规则：^[a-z0-9]([-a-z0-9]*[a-z0-9])?$，长度 <= 63（K8s 节点名硬约束，
+# KubeKey 直接用 hostname 作为节点名，改了名字集群就认不到，务必先定好）
+# ============================================================================
+
+all:
+  vars:
+    # 目标机需要 python3 才能跑 Ansible 模块；没有 python3 的极简系统请改成 /usr/libexec/platform-python
+    ansible_python_interpreter: /usr/bin/python3
+
+  hosts:
+    # ---- 控制面（手册建议 3 台做到 etcd 高可用） ----
+    bj-test-cpu-master01:
+      ansible_host: 10.0.0.51
+      node_arch: amd64            # KubeKey 的 arch：amd64 / arm64
+      data_disk_device: /dev/sdb  # 数据盘整盘设备；不确定就留 "" 先跑 check datadisk 看 lsblk
+      gpu_vendor: none
+    bj-test-cpu-master02:
+      ansible_host: 10.0.0.52
+      node_arch: amd64
+      data_disk_device: /dev/sdb
+      gpu_vendor: none
+    bj-test-cpu-master03:
+      ansible_host: 10.0.0.53
+      node_arch: amd64
+      data_disk_device: /dev/sdb
+      gpu_vendor: none
+
+    # ---- CPU 计算节点 ----
+    bj-test-cpu-worker01:
+      ansible_host: 10.0.0.54
+      node_arch: amd64
+      data_disk_device: /dev/sdb
+      gpu_vendor: none
+    bj-test-cpu-worker02:
+      ansible_host: 10.0.0.55
+      node_arch: amd64
+      data_disk_device: /dev/sdb
+      gpu_vendor: none
+    bj-test-cpu-worker03:
+      ansible_host: 10.0.0.56
+      node_arch: amd64
+      data_disk_device: /dev/sdb
+      gpu_vendor: none
+
+    # ---- 昇腾 910C 节点（ARM，arch 与卡型务必现场核对） ----
+    bj-test-npu-910c-node01:
+      ansible_host: 10.0.0.31
+      node_arch: arm64
+      data_disk_device: /dev/nvme0n1
+      gpu_vendor: ascend
+    bj-test-npu-910c-node02:
+      ansible_host: 10.0.0.32
+      node_arch: arm64
+      data_disk_device: /dev/nvme0n1
+      gpu_vendor: ascend
+    bj-test-npu-910c-node03:
+      ansible_host: 10.0.0.33
+      node_arch: arm64
+      data_disk_device: /dev/nvme0n1
+      gpu_vendor: ascend
+
+    # ---- 其它异构卡节点 ----
+    bj-test-ppu-node01:
+      ansible_host: 10.0.0.21
+      node_arch: amd64
+      data_disk_device: /dev/sdb
+      gpu_vendor: other
+    bj-test-ppu-node02:
+      ansible_host: 10.0.0.22
+      node_arch: amd64
+      data_disk_device: /dev/sdb
+      gpu_vendor: other
+    bj-test-ppu-node03:
+      ansible_host: 10.0.0.23
+      node_arch: amd64
+      data_disk_device: /dev/sdb
+      gpu_vendor: other
+    bj-test-ix-node01:
+      ansible_host: 10.0.0.20
+      node_arch: amd64
+      data_disk_device: /dev/sdb
+      gpu_vendor: other
+
+  children:
+    # K8s 控制面：KubeKey 的 roleGroups.master / etcd 通常取同一批机器
+    k8s_master:
+      hosts:
+        bj-test-cpu-master01: {}
+        bj-test-cpu-master02: {}
+        bj-test-cpu-master03: {}
+
+    # 全部计算节点（含异构卡节点）
+    k8s_worker:
+      hosts:
+        bj-test-cpu-worker01: {}
+        bj-test-cpu-worker02: {}
+        bj-test-cpu-worker03: {}
+        bj-test-npu-910c-node01: {}
+        bj-test-npu-910c-node02: {}
+        bj-test-npu-910c-node03: {}
+        bj-test-ppu-node01: {}
+        bj-test-ppu-node02: {}
+        bj-test-ppu-node03: {}
+        bj-test-ix-node01: {}
+
+    # 内网时间源候选（time_ntp_mode=local 时，取本组第一台作为所有节点的上游）
+    ntp_server:
+      hosts:
+        bj-test-cpu-master01: {}
+
+    # 按卡型分组：便于 ./k8s-prep check -l gpu_ascend 单独核对，也方便台账按组配账号
+    gpu_nvidia:
+      hosts: {}
+    gpu_ascend:
+      hosts:
+        bj-test-npu-910c-node01: {}
+        bj-test-npu-910c-node02: {}
+        bj-test-npu-910c-node03: {}
+    gpu_other:
+      hosts:
+        bj-test-ppu-node01: {}
+        bj-test-ppu-node02: {}
+        bj-test-ppu-node03: {}
+        bj-test-ix-node01: {}

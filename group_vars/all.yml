@@ -1,0 +1,163 @@
+---
+# ============================================================================
+# k8s-prep 现场参数（明文，绝不含口令）
+#
+# 三个文件分工：
+#   inventory/hosts.yml         节点 IP / 分组 / 数据盘设备
+#   group_vars/all.yml          本文件：策略、阈值、开关
+#   group_vars/all_vault.yml    加密登录台账：账号口令（./k8s-prep vault edit 修改）
+# ============================================================================
+
+# ---------------------------------------------------------------- 1. 登录台账
+# 不打通节点间 SSH 互信：控制机用台账里的凭据直连每台节点，目标机 sshd 配置不动。
+# 解析优先级：主机覆盖 > 组覆盖 > 默认账号。
+#   vault_credentials.<主机名>      逐台精确覆盖
+#   vault_group_credentials.<组名>  按 inventory 组覆盖（多组命中时取定义靠前的）
+#   其余走 vault_default_*
+
+prep_group_cred: >-
+  {{ (vault_group_credentials | default({}) | dict2items
+      | selectattr('key', 'in', group_names)
+      | map(attribute='value') | list | first) | default({}, true) }}
+
+prep_host_cred: "{{ (vault_credentials | default({})).get(inventory_hostname) | default({}, true) }}"
+
+prep_cred: "{{ prep_group_cred | combine(prep_host_cred, recursive=True) }}"
+
+ansible_user: "{{ prep_cred.user | default(vault_default_user, true) }}"
+ansible_password: "{{ prep_cred.password | default(vault_default_password, true) or omit }}"
+ansible_become_password: "{{ prep_cred.become_password | default(vault_default_become_password, true) or omit }}"
+ansible_port: "{{ prep_cred.port | default(vault_default_port | default(22)) }}"
+ansible_ssh_private_key_file: "{{ prep_cred.key_file | default(vault_default_key_file, true) or omit }}"
+ansible_become: "{{ (prep_cred.user | default(vault_default_user, true)) != 'root' }}"
+ansible_become_method: sudo
+ansible_become_user: root
+
+# 连接策略：只走控制机 -> 节点单向，节点之间互不依赖
+ansible_connection: ssh
+ansible_ssh_common_args: >-
+  -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null
+  -o PreferredAuthentications=publickey,password
+  -o ConnectTimeout=10
+
+# ---------------------------------------------------------------- 2. 运行模式
+prep_mode: check                 # check=只读；apply=落盘改配置（由 ./k8s-prep 传入）
+prep_run_id: manual              # 每次执行生成，贯穿日志/报告/backup
+prep_strict: false               # true=出现 fail 级结论即整体失败（交接前用 --strict）
+prep_confirm: false              # true=通用高危确认（--yes）
+prep_backup_root: "{{ playbook_dir }}/backup"
+prep_report_dir: "{{ playbook_dir }}/reports"
+
+# ---------------------------------------------------------------- 3. 主机名与解析
+hosts_set_hostname: true         # 把 hostname 对齐到 inventory 里的主机名
+hosts_write_etc_hosts: true      # 写入全节点解析块（KubeKey 按 hostname 组集群，必须有解析）
+hosts_manage_etc_hosts_marker: "# {mark} K8S-PREP NODES (ansible managed)"
+hosts_etc_hosts_extra: []        # 额外解析条目，如 ["10.0.0.10 harbor.local harbor"]
+
+# ---------------------------------------------------------------- 4. 时区与时间同步
+timezone: Asia/Shanghai
+time_sync_impl: auto             # auto=沿用目标机已有的 chrony/systemd-timesyncd；chrony=统一下发 chrony
+time_ntp_mode: external          # external=全部指向上游；local=ntp_server 组作内网时间源
+time_ntp_upstreams:              # 现场必改：填客户内网 NTP 或公网地址
+  - 10.0.0.250
+time_ntp_fallback_public: true   # 上游全部不可达时是否追加公网兜底（离线环境应置 false）
+time_ntp_allow_cidr: "10.0.0.0/24"   # time_ntp_mode=local 时允许同步的网段
+time_max_offset_sec: 5           # 偏移超过该值判为 fail
+time_max_offset_warn_sec: 1      # 超过该值判为 warn
+
+# ---------------------------------------------------------------- 5. 数据盘
+# 默认只检查不动作。只有 ./k8s-prep apply datadisk --yes-wipe 才会真正格式化。
+allow_disk_wipe: false
+disk_force_reinit: false         # 已有文件系统/签名时是否 wipefs -a（二次开关）
+data_disk_device: ""             # 逐主机在 inventory 覆盖；支持 /dev/sdb 或 /dev/disk/by-id/xxx
+data_disk_mode: auto             # auto=有 fs 就挂、裸盘就建；existing=只挂已有 fs；lvm=整盘 LVM；fs=整盘直接建 fs
+data_disk_fs: xfs                # xfs | ext4
+data_mount_point: /data
+data_mount_opts: "defaults,noatime,nofail"
+data_disk_min_gb: 100            # 小于该值判 warn（手册要求数据盘 1T 以上按现场调整）
+data_disk_require_ssd: false     # true=机械盘判 warn
+data_vg_name: vg_data
+data_lv_name: lv_data
+data_lv_size: "100%FREE"
+disk_batch_size: "20%"           # 分批执行，控制爆炸半径
+
+# ---------------------------------------------------------------- 6. 容器数据落位
+# none    只检查并给建议（默认，不做任何改动）
+# native  改 containerd/docker 的 root 指向数据盘（最干净，推荐；需运行时已安装或装完再跑）
+# bind    用 fstab bind mount 把 /var/lib/xxx 挂到数据盘（挂载顺序有保障，比软链稳）
+# symlink 软链接（仅兼容旧手册做法，不推荐，原因见 docs/03）
+datalayout_mode: none
+datalayout_data_root: "{{ data_mount_point }}"
+datalayout_targets:
+  containerd: /var/lib/containerd
+  docker: /var/lib/docker
+  kubelet: /var/lib/kubelet
+datalayout_min_free_gb: 20       # 数据盘可用空间下限，不足则拒绝落位
+
+# ---------------------------------------------------------------- 7. 依赖包（只检查）
+deps_required_rpm:
+  - conntrack-tools
+  - socat
+  - ebtables
+  - ipset
+  - ipvsadm
+  - nfs-utils
+  - tar
+  - curl
+  - openssl
+deps_required_deb:
+  - conntrack
+  - socat
+  - ebtables
+  - ipset
+  - ipvsadm
+  - nfs-common
+  - tar
+  - curl
+  - openssl
+deps_optional_rpm: [chrony, jq, rsync, bash-completion, lvm2, xfsprogs]
+deps_optional_deb: [chrony, jq, rsync, bash-completion, lvm2, xfsprogs]
+deps_extra: []                   # 现场追加要检查的包名
+# 关键命令存在性检查（包名对不上时用命令兜底，如 Kylin 的 conntrack 包名差异）
+deps_check_commands: [socat, conntrack, ebtables, ipset, ipvsadm, tar, curl, openssl]
+
+# ---------------------------------------------------------------- 8. 容器运行时
+runtime_check_containerd: true
+runtime_check_docker: true
+runtime_check_crio: true
+runtime_expected_cgroup_driver: systemd      # 必须是 systemd，与 kubekey 的 kubelet 保持一致
+runtime_certs_dir: /etc/containerd/certs.d
+runtime_registry_host: ""                   # 内网 Harbor 域名，用于 certs.d 与 DNS 解析检查
+runtime_registry_plain_http: true
+runtime_sandbox_image: ""                   # 期望的 pause 镜像，留空则只报告现状
+runtime_apply_certs_d: false                # true=按上面的仓库信息预置 certs.d/hosts.toml
+runtime_min_version_containerd: "1.6"
+
+# ---------------------------------------------------------------- 9. DNS
+dns_check_names: []              # 额外要验证解析的域名，如 ["harbor.local"]
+dns_expected_nameservers: []     # 期望的 nameserver（留空只报告现状）
+dns_allow_stub_resolver: false   # 是否允许 127.0.0.53（systemd-resolved），K8s 场景通常判 warn
+dns_apply_nameservers: false     # true=按 dns_nameservers 重写 /etc/resolv.conf（先备份）
+dns_nameservers: []
+dns_check_peers: true            # 验证集群节点名互相可解析
+
+# ---------------------------------------------------------------- 10. 端口
+ports_nodeport_range: [30000, 32767]
+ports_check_firewall: true
+ports_allow_listening: []        # 白名单：这些端口被占用不算冲突（按角色自动放行常用项）
+# 参考 K8s 官方端口与 KubeKey 前置要求；范围项写成 "起-止"
+ports_required:
+  - { port: 6443,        scope: master, comp: kube-apiserver }
+  - { port: "2379-2380", scope: master, comp: etcd }
+  - { port: 10257,       scope: master, comp: kube-controller-manager }
+  - { port: 10259,       scope: master, comp: kube-scheduler }
+  - { port: 10250,       scope: all,    comp: kubelet }
+  - { port: 179,         scope: all,    comp: Calico BGP }
+  - { port: 4789,        scope: all,    comp: VXLAN }
+  - { port: 5473,        scope: master, comp: Calico Typha }
+  - { port: 22,          scope: all,    comp: sshd（本工具依赖） }
+ports_extra: []                  # 现场追加，格式同上
+
+# ---------------------------------------------------------------- 11. 报告
+report_title: "K8s 安装前置检查报告"
+report_include_raw: true         # 报告里是否附逐节点原始采集值

@@ -1,0 +1,41 @@
+---
+# ============================================================================
+# 运行时预置（可选，默认关闭）：只做「仓库信任」这一件不会破坏现状的事。
+# 不安装运行时、不改 config.toml 主体、不重启服务——那些属于 KubeKey 的安装动作。
+# ============================================================================
+- name: 未启用运行时预置
+  ansible.builtin.debug:
+    msg: "runtime_apply_certs_d=false，只检查不改动。需要预置仓库信任请置 true 后执行 apply runtime"
+  when: not (runtime_apply_certs_d | default(false) | bool)
+
+- name: 预置 certs.d 仓库信任
+  when:
+    - runtime_apply_certs_d | default(false) | bool
+    - (runtime_registry_host | default('') | length) > 0
+  block:
+    - name: 创建 certs.d 目录（containerd 装好后自动生效）
+      ansible.builtin.file:
+        path: "{{ runtime_certs_dir }}/{{ runtime_registry_host }}"
+        state: directory
+        mode: '0755'
+
+    - name: 写入 hosts.toml
+      ansible.builtin.template:
+        src: hosts.toml.j2
+        dest: "{{ runtime_certs_dir }}/{{ runtime_registry_host }}/hosts.toml"
+        mode: '0644'
+
+    - name: certs.d 说明
+      ansible.builtin.debug:
+        msg:
+          - "已写入 {{ runtime_certs_dir }}/{{ runtime_registry_host }}/hosts.toml"
+          - "该方式对 containerd 1.5+ 与 2.x 都有效，但需要 config.toml 中存在"
+          - '  config_path = "{{ runtime_certs_dir }}"'
+          - "KubeKey 默认会写这一项；若存量节点没有，需人工补上（本工具不改主配置，避免覆盖现场自定义）。"
+
+- name: 运行时预置需要仓库域名
+  ansible.builtin.debug:
+    msg: "runtime_apply_certs_d=true 但 runtime_registry_host 为空，跳过。请在 group_vars/all.yml 填入内网仓库域名。"
+  when:
+    - runtime_apply_certs_d | default(false) | bool
+    - (runtime_registry_host | default('') | length) == 0

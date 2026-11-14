@@ -1,0 +1,112 @@
+{% set _hosts = ansible_play_hosts | sort %}
+{% set _mods = [] %}
+{% for h in _hosts %}{% for it in hostvars[h].prep_findings | default([]) %}{% if it.module not in _mods %}{% set _ = _mods.append(it.module) %}{% endif %}{% endfor %}{% endfor %}
+{% set ns = namespace(stats={}, fail=0, warn=0, ok=0, info=0) %}
+{% for m in _mods %}{% set _ = ns.stats.update({m: {'ok': 0, 'warn': 0, 'fail': 0, 'info': 0}}) %}{% endfor %}
+{% for h in _hosts %}{% for it in hostvars[h].prep_findings | default([]) %}{% set _ = ns.stats[it.module].update({it.level: ns.stats[it.module][it.level] + 1}) %}{% if it.level == 'fail' %}{% set ns.fail = ns.fail + 1 %}{% elif it.level == 'warn' %}{% set ns.warn = ns.warn + 1 %}{% elif it.level == 'ok' %}{% set ns.ok = ns.ok + 1 %}{% else %}{% set ns.info = ns.info + 1 %}{% endif %}{% endfor %}{% endfor %}
+{# 模块中文名 #}
+{% set mod_titles = {
+  'connectivity': '节点连通与登录台账', 'hosts': '主机名与节点解析', 'time': '时区与时间同步',
+  'datadisk': '数据盘', 'datalayout': '容器数据落位', 'deps': '依赖包', 'runtime': '容器运行时',
+  'dns': 'DNS 解析', 'ports': '端口占用与冲突'} %}
+# {{ report_title | default('K8s 安装前置检查报告') }}
+
+| 项目 | 值 |
+| --- | --- |
+| 执行时间 | {{ now(fmt='%Y-%m-%d %H:%M:%S') }} |
+| run_id | `{{ prep_run_id }}` |
+| 模式 | {{ prep_mode }} |
+| 节点数 | {{ _hosts | length }} |
+| 检查模块 | {{ _mods | join('、') }} |
+| 工具 | k8s-prep（不安装 K8s，只做安装前置） |
+
+## 一、总体结论
+
+{% if ns.fail == 0 %}
+> **GO** —— 未发现阻塞项。可以交给安装方执行 KubeKey 部署。
+{% else %}
+> **NO-GO** —— 存在 **{{ ns.fail }}** 项阻塞，需先解决。阻塞项见第三节。
+{% endif %}
+
+- 通过 **{{ ns.ok }}** 项，告警 **{{ ns.warn }}** 项，阻塞 **{{ ns.fail }}** 项，提示 **{{ ns.info }}** 项。
+
+## 二、模块汇总
+
+| 模块 | 名称 | 通过 | 告警 | 阻塞 |
+| --- | --- | ---: | ---: | ---: |
+{% for m in _mods %}
+| `{{ m }}` | {{ mod_titles[m] | default(m) }} | {{ ns.stats[m].ok }} | {{ ns.stats[m].warn }} | {{ ns.stats[m].fail or '—' }} |
+{% endfor %}
+
+## 三、阻塞项（必须解决后才能交接）
+
+{% if ns.fail == 0 %}
+_无。_
+{% else %}
+| 主机 | 模块 | 检查项 | 说明 |
+| --- | --- | --- | --- |
+{% for h in _hosts %}{% for it in hostvars[h].prep_findings | default([]) %}{% if it.level == 'fail' %}
+| {{ h }} | {{ mod_titles[it.module] | default(it.module) }} | {{ it.item }} | {{ it.detail }} |
+{% endif %}{% endfor %}{% endfor %}
+{% endif %}
+
+## 四、告警项（建议处理，不阻断安装）
+
+{% if ns.warn == 0 %}
+_无。_
+{% else %}
+| 主机 | 模块 | 检查项 | 说明 |
+| --- | --- | --- | --- |
+{% for h in _hosts %}{% for it in hostvars[h].prep_findings | default([]) %}{% if it.level == 'warn' %}
+| {{ h }} | {{ mod_titles[it.module] | default(it.module) }} | {{ it.item }} | {{ it.detail }} |
+{% endif %}{% endfor %}{% endfor %}
+{% endif %}
+
+## 五、节点概览
+
+| 主机 | IP | 操作系统 | CPU/内存 | 架构 | 台账来源 | 阻塞 | 告警 |
+| --- | --- | --- | ---: | --- | --- | ---: | ---: |
+{% for h in _hosts %}
+{%   set hi = hostvars[h].prep_hostinfo | default({}) %}
+{%   set fs = (hostvars[h].prep_findings | default([])) | selectattr('level', 'equalto', 'fail') | list | length %}
+{%   set ws = (hostvars[h].prep_findings | default([])) | selectattr('level', 'equalto', 'warn') | list | length %}
+| {{ h }} | {{ hi.ip | default(hostvars[h].ansible_host | default('')) }} | {{ hi.os | default('—') }} | {{ hi.cpu | default('?') }}C/{{ hi.mem_mb | default('?') }}M | {{ hi.arch | default('—') }} | {{ hi.cred_source | default('—') }} | {{ fs or '—' }} | {{ ws or '—' }} |
+{% endfor %}
+
+## 六、分模块明细
+
+{% for m in _mods %}
+### {{ mod_titles[m] | default(m) }}（`{{ m }}`）
+
+| 主机 | 检查项 | 结论 | 说明 |
+| --- | --- | --- | --- |
+{% for h in _hosts %}{% for it in hostvars[h].prep_findings | default([]) %}{% if it.module == m %}
+| {{ h }} | {{ it.item }} | {{ {'ok': '通过', 'warn': '告警', 'fail': '阻塞', 'info': '提示'}[it.level] }} | {{ it.detail }} |
+{% endif %}{% endfor %}{% endfor %}
+
+{% endfor %}
+
+## 七、交接说明
+
+本报告只覆盖 K8s **安装之前**的依赖与前置，以下内容不在本工具范围内，由安装方用 KubeKey 完成：
+
+- 安装 containerd / kubelet / kubeadm 并初始化集群（`kk create cluster`）
+- swap、内核模块、`ip_forward` / `bridge-nf-call-iptables` 等 sysctl 项（KubeKey 自身会处理）
+- 节点间 SSH 互信（本工具不打通互信，登录信息只在控制机的加密台账里）
+- 业务平台的部署与数据初始化
+
+{% if ns.fail > 0 %}
+### 下一步
+
+1. 逐条处理第三节的阻塞项；
+2. 重新执行 `./k8s-prep check`；
+3. 阻塞项清零后，用 `./k8s-prep check --strict` 复核一次，再交接。
+{% else %}
+### 下一步
+
+可直接交接。建议同时交付：本报告、`./k8s-prep check` 的执行日志（`logs/`）、凭据台账的密文文件
+（Vault 口令单独保管，不要与工程放在同一介质）。
+{% endif %}
+
+---
+_由 k8s-prep 生成。检查口径与模块说明见 `docs/02-模块说明.md`。_

@@ -1,0 +1,192 @@
+---
+# ============================================================================
+# 台账覆盖情况：每台机器到底在用哪一层凭据
+#   host    -> group_vars/all_vault.yml 的 vault_credentials.<主机名>
+#   group   -> vault_group_credentials.<组名>
+#   default -> vault_default_*
+# 这一条会写进报告，交付时一眼能看出哪几台是特例。
+# ============================================================================
+- name: 解析本机使用的台账层级
+  ansible.builtin.set_fact:
+    prep_cred_source: >-
+      {{ 'host' if (prep_host_cred | default({}) | length) > 0
+         else ('group' if (prep_group_cred | default({}) | length) > 0 else 'default') }}
+
+- name: 采集节点事实（只读）
+  ansible.builtin.include_tasks: "{{ playbook_dir }}/lib/tasks/probe.yml"
+  vars:
+    probe_script: connectivity_probe.sh
+
+# ---------------------------------------------------------------- 逐项判定
+- name: 初始化结论列表
+  ansible.builtin.set_fact:
+    _cf: []
+
+- name: "判定 | 操作系统"
+  ansible.builtin.set_fact:
+    _cf: >-
+      {{ _cf + [{
+           'level': ('ok' if (probe['os_id'] | default('')) in _supported else 'warn'),
+           'item': '操作系统',
+           'detail': (probe['os'] | default('unknown')) ~ '（' ~ (probe['os_family'] | default('?')) ~ '，kernel ' ~ (probe['kernel'] | default('?')) ~ '）'
+                     ~ ('' if (probe['os_id'] | default('')) in _supported else '  ← 不在常见适配清单，需确认厂商支持')
+         }] }}
+  vars:
+    _supported: [kylin, kylinsec, uos, centos, rhel, rocky, almalinux, openeuler, anolis, opencloudos, bclinux, ubuntu, debian]
+
+- name: "判定 | 处理器架构与清单是否一致"
+  ansible.builtin.set_fact:
+    _cf: >-
+      {{ _cf + [{
+           'level': ('ok' if ((probe['arch'] | default('')) == 'x86_64' and (node_arch | default('amd64')) == 'amd64')
+                          or ((probe['arch'] | default('')) == 'aarch64' and (node_arch | default('arm64')) == 'arm64')
+                    else ('warn' if (node_arch | default('') | length) == 0 else 'fail')),
+           'item': '处理器架构',
+           'detail': '实际 ' ~ (probe['arch'] | default('?')) ~ '，inventory node_arch=' ~ (node_arch | default('未配置'))
+                     ~ ('' if (node_arch | default('') | length) > 0 else '  ← 未配置，KubeKey 会按错误架构拉镜像')
+         }] }}
+
+- name: "判定 | Python3（Ansible 与 KubeKey 都依赖）"
+  ansible.builtin.set_fact:
+    _cf: >-
+      {{ _cf + [{
+           'level': ('ok' if (probe['python3'] | default('none')) not in ['none', ''] else 'fail'),
+           'item': 'python3',
+           'detail': (probe['python3'] | default('未安装')) ~ ((' ' ~ probe['python3_ver']) if (probe['python3_ver'] | default('')) != '' else '')
+                     ~ ('' if (probe['python3'] | default('none')) not in ['none', ''] else '  ← 必须安装 python3，否则 Ansible/KubeKey 无法管理该节点')
+         }] }}
+
+- name: "判定 | 主机名与清单一致性"
+  ansible.builtin.set_fact:
+    _cf: >-
+      {{ _cf + [{
+           'level': ('ok' if (probe['hostname'] | default('')) == inventory_hostname else 'warn'),
+           'item': '主机名',
+           'detail': '实际 ' ~ (probe['hostname'] | default('?')) ~ '，清单 ' ~ inventory_hostname
+                     ~ ('' if (probe['hostname'] | default('')) == inventory_hostname else '  ← 不一致；KubeKey 用 hostname 作节点名，可用 ./k8s-prep apply hosts 对齐')
+         }] }}
+
+- name: "判定 | 登录账号与提权方式"
+  ansible.builtin.set_fact:
+    _cf: >-
+      {{ _cf + [{
+           'level': 'info',
+           'item': '登录账号',
+           'detail': '账号 ' ~ (ansible_user | default('?'))
+                     ~ '，台账来源 ' ~ prep_cred_source
+                     ~ '，become ' ~ ('否（root 直连）' if (ansible_user | default('')) == 'root' else '是（sudo）')
+         }] }}
+
+- name: "判定 | 密码认证是否真的可用"
+  ansible.builtin.set_fact:
+    _cf: >-
+      {{ _cf + [{
+           'level': ('fail' if (probe['ssh_password_auth'] | default('yes')) in ['no', 'false'] and (prep_cred.password | default('', true) | length) > 0
+                    else 'ok'),
+           'item': 'SSH 认证方式',
+           'detail': 'sshd PasswordAuthentication=' ~ (probe['ssh_password_auth'] | default('default'))
+                     ~ '，PermitRootLogin=' ~ (probe['ssh_permit_root'] | default('default'))
+                     ~ '，已下发公钥 ' ~ (probe['ssh_authorized_keys'] | default('0')) ~ ' 个'
+                     ~ ('  ← 台账里配了密码但 sshd 禁止密码登录，请改用密钥或由客户临时放开'
+                        if (probe['ssh_password_auth'] | default('yes')) in ['no', 'false'] and (prep_cred.password | default('', true) | length) > 0
+                        else '')
+         }] }}
+
+- name: "判定 | SELinux 现状（仅提示，本工具不修改）"
+  ansible.builtin.set_fact:
+    _cf: >-
+      {{ _cf + [{
+           'level': ('warn' if (probe['selinux'] | default('absent')) == 'Enforcing' else 'ok'),
+           'item': 'SELinux',
+           'detail': (probe['selinux'] | default('absent'))
+                     ~ ('  ← 多数 K8s 发行版建议 permissive/disabled，请与安装方确认后再调整'
+                        if (probe['selinux'] | default('absent')) == 'Enforcing' else '')
+         }] }}
+
+- name: "判定 | 防火墙现状（仅提示，端口放行见 ports 模块）"
+  ansible.builtin.set_fact:
+    _cf: >-
+      {{ _cf + [{
+           'level': ('warn' if (probe['firewall'] | default('inactive')) in ['active', 'ufw'] else 'ok'),
+           'item': '防火墙',
+           'detail': (probe['firewall'] | default('inactive'))
+                     ~ ('  ← 防火墙开启，需放行 K8s 端口，否则装完集群不通'
+                        if (probe['firewall'] | default('inactive')) in ['active', 'ufw'] else '')
+         }] }}
+
+- name: "判定 | /var 可用空间（容器镜像与 kubelet 数据在 /var/lib）"
+  ansible.builtin.set_fact:
+    _cf: >-
+      {{ _cf + [{
+           'level': ('warn' if (probe['var_free_gb'] | default(0) | int) < 20 else 'ok'),
+           'item': '/var 剩余空间',
+           'detail': (probe['var_free_gb'] | default('?')) ~ ' GB（根分区 ' ~ (probe['root_total_gb'] | default('?')) ~ 'G，文件系统 ' ~ (probe['root_fs'] | default('?')) ~ '）'
+                     ~ ('  ← 建议 ≥20G，或把容器数据落到数据盘（见 datalayout 模块）'
+                        if (probe['var_free_gb'] | default(0) | int) < 20 else '')
+         }] }}
+
+- name: "判定 | 运行环境"
+  ansible.builtin.set_fact:
+    _cf: >-
+      {{ _cf + [{
+           'level': 'info',
+           'item': '运行环境',
+           'detail': (probe['cpu_cores'] | default('?')) ~ ' vCPU / ' ~ (probe['mem_mb'] | default('?')) ~ ' MB / '
+                     ~ (probe['virt'] | default('unknown')) ~ ' / 已运行 ' ~ (probe['uptime_days'] | default('?')) ~ ' 天'
+                     ~ ('' if (probe['virt'] | default('none')) in ['none', 'kvm', 'vmware', 'microsoft'] else '')
+         }] }}
+
+# ---------------------------------------------------------------- 节点间可达性
+- name: 检查节点之间管理网可达性（不涉及互信，只验证网络通）
+  ansible.builtin.command: "ping -c1 -W1 {{ hostvars[item].ansible_host | default(item) }}"
+  loop: "{{ ansible_play_hosts | default(groups['all']) | difference([inventory_hostname]) }}"
+  register: _peer
+  changed_when: false
+  failed_when: false
+  when:
+    - connectivity_peer_check | default(true) | bool
+    - not ansible_check_mode
+    - (ansible_play_hosts | default(groups['all'])) | length > 1
+
+- name: "判定 | 节点间网络可达性"
+  ansible.builtin.set_fact:
+    _cf: >-
+      {{ _cf + [{
+           'level': ('warn' if (_unreach | length) > 0 else 'ok'),
+           'item': '节点间可达性',
+           'detail': ('全部 ' ~ (_peer_cnt) ~ ' 个对端 ICMP 可达' if (_unreach | length) == 0
+                      else ('不可达 ' ~ (_unreach | length) ~ '/' ~ _peer_cnt ~ '：' ~ (_unreach | join(', ')) ~ '  ← 二层/三层不通会导致 CNI 与 etcd 异常'))
+         }] }}
+  vars:
+    _peer_cnt: "{{ (_peer.results | default([])) | length }}"
+    _unreach: "{{ (_peer.results | default([])) | selectattr('rc', 'ne', 0) | map(attribute='item') | list }}"
+  when: connectivity_peer_check | default(true) | bool
+
+# ---------------------------------------------------------------- 落结论
+- name: 记录 connectivity 结论
+  ansible.builtin.include_tasks: "{{ playbook_dir }}/lib/tasks/finding.yml"
+  vars:
+    finding_module: connectivity
+    finding_items: "{{ _cf }}"
+
+- name: 保存基础事实供报告使用
+  ansible.builtin.set_fact:
+    prep_hostinfo:
+      os: "{{ probe['os'] | default('') }}"
+      os_id: "{{ probe['os_id'] | default('') }}"
+      kernel: "{{ probe['kernel'] | default('') }}"
+      arch: "{{ probe['arch'] | default('') }}"
+      cpu: "{{ probe['cpu_cores'] | default('') }}"
+      mem_mb: "{{ probe['mem_mb'] | default('') }}"
+      ip: "{{ hostvars[inventory_hostname].ansible_host | default('') }}"
+      virt: "{{ probe['virt'] | default('') }}"
+      cred_source: "{{ prep_cred_source }}"
+      user: "{{ ansible_user | default('') }}"
+      python3: "{{ probe['python3'] | default('') }}"
+
+- name: 输出 fail 级结论（存在时立刻可见）
+  ansible.builtin.debug:
+    msg: "✗ {{ inventory_hostname }}: {{ item.item }} — {{ item.detail }}"
+  loop: "{{ _cf | selectattr('level', 'equalto', 'fail') | list }}"
+  loop_control:
+    label: "{{ item.item }}"

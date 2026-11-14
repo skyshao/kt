@@ -1,0 +1,100 @@
+---
+# ============================================================================
+# 端口占用与冲突检查。
+# 关注三件事：
+#   1) K8s 要用的端口现在是否已被别的进程占用（装到一半才发现最难受）
+#   2) NodePort 范围是否与内核本地端口范围重叠（会导致偶发连接失败，极难排查）
+#   3) 防火墙是否放行了这些端口（开着防火墙但没放行，装完集群就是不通）
+# 参考 K8s 官方端口清单与 KubeKey 前置要求，清单在 group_vars/all.yml 的 ports_required。
+# ============================================================================
+- name: 计算本机按角色应关注的端口
+  ansible.builtin.set_fact:
+    _my_ports: >-
+      {{ (ports_required | default([]) | selectattr('scope', 'equalto', 'all') | map(attribute='port') | map('string') | list)
+         + ((ports_required | default([]) | selectattr('scope', 'equalto', 'master') | map(attribute='port') | map('string') | list)
+            if inventory_hostname in (groups['k8s_master'] | default([])) else [])
+         + (ports_extra | default([]) | map(attribute='port') | map('string') | list) }}
+
+- name: 采集端口与防火墙现状
+  ansible.builtin.include_tasks: "{{ playbook_dir }}/lib/tasks/probe.yml"
+  vars:
+    probe_script: ports_probe.sh
+    probe_env:
+      K8SPREP_PORTS: "{{ _my_ports | unique | join(' ') }}"
+
+- name: 初始化结论列表
+  ansible.builtin.set_fact:
+    _cf: []
+
+- name: "判定 | 关注端口是否已被占用"
+  ansible.builtin.set_fact:
+    _cf: >-
+      {{ _cf + [{
+           'level': 'warn' if (probe['conflict_ports'] | default('') | length) > 0 else 'ok',
+           'item': '端口占用',
+           'detail': (('全部空闲（本机关注 ' ~ (_my_ports | unique | length) ~ ' 项）')
+                      if (probe['conflict_ports'] | default('') | length) == 0
+                      else ('已被占用：' ~ (probe['conflict_ports'] | default('')) ~ '  ← 全新节点应释放；存量节点请确认是否已在其它集群中'))
+         }] }}
+
+- name: "判定 | NodePort 范围与本地端口范围是否重叠"
+  ansible.builtin.set_fact:
+    _cf: >-
+      {{ _cf + [{
+           'level': 'fail' if _overlap else 'ok',
+           'item': 'NodePort 冲突',
+           'detail': '本地端口范围 ' ~ (probe['ip_local_port_range'] | default('?'))
+                     ~ '，NodePort ' ~ (ports_nodeport_range | default([30000, 32767]) | join('-'))
+                     ~ ('  ← 两者重叠，节点上 NodePort 会与随机源端口抢用，表现为偶发连接失败'
+                        if _overlap else '  ← 无重叠')
+         }] }}
+  vars:
+    _rs: "{{ (probe['ip_local_port_range'] | default('32768-60999')).split('-')[0] | int }}"
+    _re: "{{ (probe['ip_local_port_range'] | default('32768-60999')).split('-')[-1] | int }}"
+    _ns: "{{ (ports_nodeport_range | default([30000, 32767]))[0] | int }}"
+    _ne: "{{ (ports_nodeport_range | default([30000, 32767]))[1] | int }}"
+    _overlap: "{{ (_rs <= _ne) and (_re >= _ns) }}"
+
+- name: "判定 | 防火墙状态"
+  ansible.builtin.set_fact:
+    _cf: >-
+      {{ _cf + [{
+           'level': ('warn' if (probe['firewall'] | default('inactive')) in ['firewalld', 'ufw'] else 'ok'),
+           'item': '防火墙',
+           'detail': (probe['firewall'] | default('inactive'))
+                     ~ (('，已放行端口 [' ~ (probe['fw_ports'] | default('无')) ~ ']，服务 [' ~ (probe['fw_services'] | default('无')) ~ ']'
+                         ~ '  ← 需确认 K8s 所需端口已放行：' ~ (_my_ports | unique | join(', ')))
+                        if (probe['firewall'] | default('inactive')) in ['firewalld', 'ufw'] else '')
+         }] }}
+
+- name: "判定 | 端口清单明细（供交接核对）"
+  ansible.builtin.set_fact:
+    _cf: >-
+      {{ _cf + [{
+           'level': 'info',
+           'item': '端口清单',
+           'detail': (ports_required | default([]) | selectattr('scope', 'equalto', 'all') | map(attribute='comp') | list | join('、'))
+                     ~ (('；控制面专用：' ~ (ports_required | default([]) | selectattr('scope', 'equalto', 'master') | map(attribute='comp') | list | join('、')))
+                        if inventory_hostname in (groups['k8s_master'] | default([])) else '')
+         }] }}
+
+- name: 记录 ports 结论
+  ansible.builtin.include_tasks: "{{ playbook_dir }}/lib/tasks/finding.yml"
+  vars:
+    finding_module: ports
+    finding_items: "{{ _cf }}"
+
+- name: 保存端口事实
+  ansible.builtin.set_fact:
+    prep_portsinfo:
+      conflict: "{{ probe['conflict_ports'] | default('') }}"
+      firewall: "{{ probe['firewall'] | default('inactive') }}"
+      fw_ports: "{{ probe['fw_ports'] | default('') }}"
+      port_range: "{{ probe['ip_local_port_range'] | default('') }}"
+
+- name: 输出 fail 级结论
+  ansible.builtin.debug:
+    msg: "✗ {{ inventory_hostname }}: {{ item.item }} — {{ item.detail }}"
+  loop: "{{ _cf | selectattr('level', 'equalto', 'fail') | list }}"
+  loop_control:
+    label: "{{ item.item }}"

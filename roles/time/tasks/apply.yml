@@ -1,0 +1,81 @@
+---
+# ============================================================================
+# 落地时区与时间同步配置。改之前把所有可能被覆盖的文件先备份。
+# ============================================================================
+- name: 确认节点上有可用的时间同步实现
+  ansible.builtin.assert:
+    that:
+      - (probe['ntp_impl'] | default('none')) != 'none' or (time_sync_impl | default('auto')) == 'chrony'
+    fail_msg: >-
+      {{ inventory_hostname }} 上没有 chrony / ntpd / systemd-timesyncd。
+      依赖包按约定只检查不安装：请先由安装方装好 chrony，再执行 ./k8s-prep apply time
+    quiet: true
+
+- name: 备份时间相关配置文件
+  ansible.builtin.include_tasks: "{{ playbook_dir }}/lib/tasks/backup.yml"
+  vars:
+    backup_service: time
+    backup_files:
+      - "{{ time_chrony_conf }}"
+      - /etc/systemd/timesyncd.conf
+      - /etc/localtime
+
+- name: 设置时区
+  community.general.timezone:
+    name: "{{ timezone }}"
+
+# ---------------------------------------------------------------- chrony
+- name: 配置 chrony
+  when: (probe['ntp_impl'] | default('')) in ['chronyd', 'ntpd'] or (time_sync_impl | default('auto')) == 'chrony'
+  block:
+    - name: 写入 chrony 配置
+      ansible.builtin.template:
+        src: chrony.conf.j2
+        dest: "{{ time_chrony_conf }}"
+        mode: '0644'
+        backup: true
+      notify: 重启时间同步服务
+
+    - name: 立即执行一次大步长校时（离线环境上电后常见大幅偏差）
+      ansible.builtin.command: chronyc makestep
+      register: _makestep
+      changed_when: false
+      failed_when: false
+      when: not ansible_check_mode
+
+    - name: 校时结果
+      ansible.builtin.debug:
+        msg: "{{ _makestep.stdout | default('演练模式，未执行') }}"
+      when: _makestep is defined
+
+# ---------------------------------------------------------------- systemd-timesyncd
+- name: 配置 systemd-timesyncd（发行版自带轻量客户端）
+  when: (probe['ntp_impl'] | default('')) == 'systemd-timesyncd'
+  block:
+    - name: 写入 timesyncd 上游
+      ansible.builtin.copy:
+        content: |
+          # 由 k8s-prep 生成（run_id={{ prep_run_id }}）
+          [Time]
+          NTP={{ (([time_ntp_server_ip] if time_ntp_mode == 'local' else time_ntp_upstreams) | join(' ')) }}
+        dest: /etc/systemd/timesyncd.conf
+        mode: '0644'
+        backup: true
+      notify: 重启时间同步服务
+
+    - name: 打开 NTP 开关
+      ansible.builtin.command: timedatectl set-ntp true
+      changed_when: false
+      when: not ansible_check_mode
+
+# ---------------------------------------------------------------- 复核
+- name: 复核同步状态
+  ansible.builtin.command: timedatectl show -p NTPSynchronized -p Timezone --value
+  register: _t_verify
+  changed_when: false
+  failed_when: false
+  when: not ansible_check_mode
+
+- name: 输出复核结果
+  ansible.builtin.debug:
+    msg: "{{ _t_verify.stdout_lines | default(['演练模式，未复核']) }}"
