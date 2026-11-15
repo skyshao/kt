@@ -7,6 +7,21 @@
 # 离线：在可联网机器上 ansible-galaxy collection download -r requirements.yml -p ./collections
 #       再把 collections/ 整个目录拷到控制机，用
 #       ansible-galaxy collection install ./collections/*.tar.gz
+#       连 ansible-galaxy 都不让用时，直接铺开 tar 包绕过 galaxy：
+#         mkdir -p ~/.ansible/collections/ansible_collections
+#         tar -xzf ansible-posix-*.tar.gz -C /tmp/gal
+#         tar -xzf community-general-*.tar.gz -C /tmp/gal
+#         cp -r /tmp/gal/ansible_collections/* ~/.ansible/collections/ansible_collections/
+#
+# 已知版本坑（现场遇到过，报错很唬人）：
+#   ansible-galaxy 报
+#     CollectionDependencyProvider.find_matches() got an unexpected keyword argument 'identifier'
+#   这不是 ansible 的 bug，是 resolvelib 与 ansible-core 的版本组合不兼容：
+#     resolvelib >= 1.1 改了 AbstractProvider.find_matches() 签名（新增 identifier），
+#     而 ansible-core < 2.18 的 CollectionDependencyProvider 仍按老签名实现。
+#   修法（任一）：pip3 install 'resolvelib>=0.5.3,<1.1'
+#                或 pip3 install -U 'ansible-core>=2.18'
+#   ./k8s-prep init 会在调用 galaxy 之前探测这个组合并直接给出提示。
 collections:
   - name: ansible.posix
     version: ">=1.5.0"

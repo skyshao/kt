@@ -127,6 +127,8 @@ backup/ reports/ logs/  运行产物（按服务 / run_id 分目录）
 
 - Linux，Python 3.8+，`ansible-core 2.15+`，`ssh` 客户端；
 - 需要 `ansible.posix` 与 `community.general` 两个 collection（`./k8s-prep init` 会装；纯内网见 `docs/04`）；
+- `resolvelib` 必须与 `ansible-core` 配套：`resolvelib >= 1.1` 配 `ansible-core < 2.18` 会让 `ansible-galaxy` 直接报
+  `find_matches() got an unexpected keyword argument 'identifier'`（`init` 会自动探测并给出修法，见 `docs/04` §6.4）；
 - 工程目录不要放在 `/tmp` 这类全局可写目录下，否则 Ansible 会忽略 `ansible.cfg`；
 - 脚本保持 LF 行尾。Windows 只用于编辑，不支持运行（`ansible-vault`/`ansible` 的 CLI 在 Windows 上会因阻塞 IO 相关调用报错）。
 

@@ -43,6 +43,67 @@ require_ansible() {
   require_python
 }
 
+# ---------------------------------------------------------------- 版本探测
+# 为什么要探测：ansible-galaxy 的依赖解析建立在 resolvelib 之上，而 resolvelib 1.1
+# 改了 AbstractProvider.find_matches() 的签名（新增 identifier 参数）。ansible-core
+# 2.18 之前仍按老签名实现 provider，两者撞上就会报：
+#   CollectionDependencyProvider.find_matches() got an unexpected keyword argument 'identifier'
+# 这个错看起来像 ansible 的 bug，实际是版本组合问题，得提前告诉人怎么修。
+_ver_ge() { [[ "$(printf '%s\n%s\n' "$2" "$1" | sort -V | tail -n 1)" == "$1" ]]; }
+
+ansible_core_version() {
+  ansible-playbook --version 2>/dev/null \
+    | sed -n 's/.*\[core \([0-9][0-9.]*\)\].*/\1/p' | head -n 1
+}
+
+resolvelib_version() {
+  python3 - <<'PY' 2>/dev/null
+try:
+    import importlib.metadata as md
+    print(md.version("resolvelib"))
+except Exception:
+    pass
+PY
+}
+
+K8SPREP_ANSIBLE_CORE=""
+K8SPREP_RESOLVELIB=""
+
+# 返回 1 表示「已知会炸」的组合（只在 init 调 galaxy 前用）
+preflight_collections() {
+  K8SPREP_ANSIBLE_CORE="$(ansible_core_version)"
+  K8SPREP_RESOLVELIB="$(resolvelib_version)"
+  [[ -n "${K8SPREP_ANSIBLE_CORE}" && -n "${K8SPREP_RESOLVELIB}" ]] || return 0
+  if _ver_ge "${K8SPREP_RESOLVELIB}" 1.1 && ! _ver_ge "${K8SPREP_ANSIBLE_CORE}" 2.18; then
+    return 1
+  fi
+  return 0
+}
+
+# 把「为什么错 + 怎么修」一次说清，避免现场去搜英文报错
+galaxy_hint() {
+  printf '\n'
+  warn "ansible-galaxy 依赖解析不可用：ansible-core ${K8SPREP_ANSIBLE_CORE:-未知} + resolvelib ${K8SPREP_RESOLVELIB:-未知}"
+  cat <<'EOF'
+  原因：resolvelib >= 1.1 改了 AbstractProvider.find_matches() 的签名（新增 identifier），
+        ansible-core < 2.18 的 CollectionDependencyProvider 仍按老签名实现，两者不兼容。
+        报错形如：find_matches() got an unexpected keyword argument 'identifier'
+
+  任选一条修复（第一条最省事）：
+    1) 降 resolvelib：   pip3 install 'resolvelib>=0.5.3,<1.1'
+    2) 升 ansible-core： pip3 install -U 'ansible-core>=2.18'
+    3) 完全离线/不让装包：用 tar 包直接铺开，绕过 galaxy
+         mkdir -p ~/.ansible/collections/ansible_collections
+         tar -xzf ansible-posix-*.tar.gz* -C /tmp/gal
+         tar -xzf community-general-*.tar.gz* -C /tmp/gal
+         cp -r /tmp/gal/ansible_collections/* ~/.ansible/collections/ansible_collections/
+
+  验证：
+    ansible-galaxy collection list | grep -E 'ansible.posix|community.general'
+    ./k8s-prep syntax
+EOF
+}
+
 prepare_dirs() {
   mkdir -p "${K8SPREP_ROOT}/logs" \
            "${K8SPREP_ROOT}/reports" \

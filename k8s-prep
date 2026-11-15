@@ -64,6 +64,12 @@ Vault 口令（三选一，明文不落盘）:
   2) export K8SPREP_VAULT_PASSWORD='xxx'
   3) export K8SPREP_VAULT_PASS_FILE=/path/to/file   或   ./.vault_pass (chmod 600)
 
+Collections:
+  init 会先探测 ansible-core / resolvelib 版本组合（已知有不兼容的搭配），再调 galaxy。
+  内网或不让装包时，可先只建工程骨架：
+      K8SPREP_SKIP_GALAXY=1 ./k8s-prep init
+  然后按 ./k8s-prep init 打印的提示离线铺开 collection。
+
 典型流程:
   ./k8s-prep init
   ./k8s-prep check                                  # 全量体检，出报告
@@ -130,18 +136,12 @@ if [[ "$CMD_" == "list" ]]; then
   exit 0
 fi
 
-require_ansible
-prepare_dirs
-
-# ---------------------------------------------------------------- 子命令转发
-case "$CMD_" in
-  exec|cp|fetch|vault|backup)
-    exec bash "${K8SPREP_ROOT}/lib/cmd-${CMD_}.sh" "${RAW_ARGS[@]:1}"
-    ;;
-esac
-
 # ---------------------------------------------------------------- init
+# 刻意放在 require_ansible 之前：先把清单和加密台账生成出来（这两步只依赖 python3），
+# 再去动 collections。这样即使 ansible 装得不对，工程骨架也已经就位，修好环境直接 check。
 if [[ "$CMD_" == "init" ]]; then
+  require_python
+  prepare_dirs
   step "初始化 k8s-prep 工程"
   if [[ ! -f inventory/hosts.yml ]]; then
     cp inventory/hosts.yml.example inventory/hosts.yml
@@ -155,11 +155,40 @@ if [[ "$CMD_" == "init" ]]; then
   else
     info "登录台账已存在，保持不动"
   fi
-  step "安装 Ansible Collections"
-  ansible-galaxy collection install -r requirements.yml
+
+  if [[ "${K8SPREP_SKIP_GALAXY:-0}" == "1" ]]; then
+    warn "K8SPREP_SKIP_GALAXY=1，跳过 collections 安装"
+  else
+    step "安装 Ansible Collections"
+    require_ansible
+    # 已知不能成功的组合就别浪费时间去撞了，直接把原因和修法摊开
+    if ! preflight_collections && [[ "${K8SPREP_FORCE_GALAXY:-0}" != "1" ]]; then
+      warn "跳过 ansible-galaxy：检测到已知不兼容的版本组合（如仍要尝试：K8SPREP_FORCE_GALAXY=1）"
+      galaxy_hint
+      printf '\n'
+      die "清单与加密台账已经生成，只差 collection 依赖。按上面的方式修好后重跑 ./k8s-prep init"
+    fi
+    if ! ansible-galaxy collection install -r requirements.yml; then
+      warn "collections 安装失败 —— 清单与加密台账已生成，这两步不受影响"
+      galaxy_hint
+      printf '\n'
+      die "按上面的方式修好后重跑 ./k8s-prep init"
+    fi
+  fi
+
   info "完成。下一步：./k8s-prep vault edit 填入现场凭据，再 ./k8s-prep ping"
   exit 0
 fi
+
+require_ansible
+prepare_dirs
+
+# ---------------------------------------------------------------- 子命令转发
+case "$CMD_" in
+  exec|cp|fetch|vault|backup)
+    exec bash "${K8SPREP_ROOT}/lib/cmd-${CMD_}.sh" "${RAW_ARGS[@]:1}"
+    ;;
+esac
 
 # ---------------------------------------------------------------- Vault 参数
 require_inventory
