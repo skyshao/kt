@@ -1,2 +1,2 @@
 ---
-- import_tasks: check.yml
+- include_tasks: check.yml

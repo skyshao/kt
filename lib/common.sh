@@ -104,6 +104,89 @@ galaxy_hint() {
 EOF
 }
 
+# ---------------------------------------------------------------- 集合模块探测
+# 只有 apply 阶段才用 collection 模块（check 全部用 builtin + shell 探针），
+# 所以 check 不该被「没装 collection」挡住。这里把缺哪些模块提前算出来，
+# 让报错从 couldn't resolve module/action 变成一句能照做的提示。
+K8SPREP_APPLY_MODULES="community.general.timezone community.general.filesystem \
+community.general.lvg community.general.lvol ansible.posix.mount"
+
+K8SPREP_MISSING_MODULES=""
+
+# 用 ansible 自己的 PluginLoader 判定，跟 playbook 解析走同一套查找逻辑。
+# 不用 ansible-doc 的退出码：它对「模块不存在」也返回 0，只会打一行 WARNING。
+collection_modules_status() {
+  python3 - "$@" <<'PY' 2>/dev/null
+import sys
+try:
+    # 必须显式初始化插件加载器，否则 collection 不会被挂到查找路径上
+    from ansible.plugins.loader import init_plugin_loader, module_loader
+    init_plugin_loader()
+except Exception:
+    sys.exit(2)
+for name in sys.argv[1:]:
+    try:
+        ok = bool(module_loader.find_plugin_with_context(name).resolved)
+    except Exception:
+        ok = False
+    print("%s\t%s" % (name, 1 if ok else 0))
+PY
+}
+
+# 哪个模块在 apply 阶段需要哪些 collection 模块。
+# 按需收窄的价值：apply hosts / runtime / dns 一个 collection 模块都不用，
+# 不该被「没装 community.general」拦住。
+collection_modules_for() {
+  local _m _out=""
+  for _m in "$@"; do
+    case "${_m}" in
+      time)       _out="${_out} community.general.timezone" ;;
+      datadisk)   _out="${_out} community.general.filesystem community.general.lvg community.general.lvol ansible.posix.mount" ;;
+      datalayout) _out="${_out} ansible.posix.mount" ;;
+    esac
+  done
+  printf '%s' "${_out# }"
+}
+
+# 返回 0=齐全  1=有缺失（清单写入 K8SPREP_MISSING_MODULES）  2=无法判定
+# 不带参数时检查全部；带参数时按这些模块（role 名）收窄。
+check_collection_modules() {
+  local status want
+  if (($#)); then want="$(collection_modules_for "$@")"; else want="${K8SPREP_APPLY_MODULES}"; fi
+  if [[ -z "${want}" ]]; then
+    K8SPREP_MISSING_MODULES=""
+    return 0
+  fi
+  status="$(collection_modules_status ${want})" || return 2
+  K8SPREP_MISSING_MODULES="$(printf '%s\n' "$status" | awk -F'\t' '$2 != "1"{print $1}' | paste -sd' ' -)"
+  [[ -z "${K8SPREP_MISSING_MODULES}" ]]
+}
+
+collections_hint() {
+  printf '\n'
+  warn "缺少 collection 模块：$1"
+  cat <<'EOF'
+  apply 需要 ansible.posix 与 community.general；check 只用 builtin，不受影响。
+
+  任选一条装好：
+    1) 能联网：  ansible-galaxy collection install -r requirements.yml
+    2) 若第 1 条报 find_matches() got an unexpected keyword argument 'identifier'
+       （resolvelib 版本坑，详见 ./k8s-prep doctor）：
+         pip3 install 'resolvelib>=0.5.3,<1.1'
+       或  pip3 install -U 'ansible-core>=2.18'
+       然后重试第 1 条
+    3) 完全离线：在能联网的机器上
+         ansible-galaxy collection download -r requirements.yml -p ./collections
+       把 collections/ 整个目录拷到控制机，再
+         ansible-galaxy collection install ./collections/*.tar.gz
+    4) 兜底：pip3 install ansible     # 社区大包，自带这两个 collection
+
+  验证：
+    ansible-galaxy collection list | grep -E 'ansible\.posix|community\.general'
+    ./k8s-prep doctor
+EOF
+}
+
 prepare_dirs() {
   mkdir -p "${K8SPREP_ROOT}/logs" \
            "${K8SPREP_ROOT}/reports" \

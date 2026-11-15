@@ -2,4 +2,4 @@
 # connectivity：只检查不改动。
 # 目标：在动任何配置之前，先证明「控制机能用台账里的凭据管到每一台机器」，
 #       并把节点的基础事实（OS/CPU/内存/SSH 策略）采集下来供报告与后续模块参考。
-- import_tasks: check.yml
+- include_tasks: check.yml

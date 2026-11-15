@@ -20,6 +20,7 @@
 ./k8s-prep init
 vim inventory/hosts.yml        # 填 IP、分组、数据盘设备
 ./k8s-prep vault edit          # 填账号口令（加密台账）
+./k8s-prep doctor              # 环境不对时先看这个：版本 / collections / 清单 / 台账
 
 # 1) 体检：只读，不动机器
 ./k8s-prep check
@@ -43,6 +44,7 @@ less reports/prep-report-*.md  # GO / NO-GO
 
 ```
 init        初始化工程（清单 + 加密台账 + collections）
+doctor      环境自检：ansible 版本、collections、清单、台账，逐项给结论
 list        列出模块（--long 带说明）
 check       只读检查，默认跑全部模块并生成报告
 apply       应用配置（落盘前先备份）
@@ -126,7 +128,9 @@ backup/ reports/ logs/  运行产物（按服务 / run_id 分目录）
 ## 控制机要求
 
 - Linux，Python 3.8+，`ansible-core 2.15+`，`ssh` 客户端；
-- 需要 `ansible.posix` 与 `community.general` 两个 collection（`./k8s-prep init` 会装；纯内网见 `docs/04`）；
+- collection：`check` 只用 builtin，**不装也能跑**；`apply` 里的 `time` / `datadisk` / `datalayout` 需要
+  `ansible.posix` 与 `community.general`（`./k8s-prep init` 会装，纯内网见 `docs/04` §6）；
+  缺了只会拦住这三个模块，`apply hosts/runtime/dns` 照常；
 - `resolvelib` 必须与 `ansible-core` 配套：`resolvelib >= 1.1` 配 `ansible-core < 2.18` 会让 `ansible-galaxy` 直接报
   `find_matches() got an unexpected keyword argument 'identifier'`（`init` 会自动探测并给出修法，见 `docs/04` §6.4）；
 - 工程目录不要放在 `/tmp` 这类全局可写目录下，否则 Ansible 会忽略 `ansible.cfg`；
@@ -140,4 +144,3 @@ backup/ reports/ logs/  运行产物（按服务 / run_id 分目录）
 | `docs/02-模块说明.md` | 9 个模块查什么、判定口径、常见处理动作 |
 | `docs/03-数据盘与容器数据落位.md` | **软链接方案评估**、三种落位方式对比与选择 |
 | `docs/04-备份恢复与交接.md` | 备份结构、回滚、离线装 collections、交接清单 |
-# k8s-prep
