@@ -92,6 +92,14 @@ if command -v ansible-playbook >/dev/null 2>&1; then
     wt "找不到能 import ansible 的 python —— 集合检查会退化成按 collection 名判断"
     note "常见于 pipx / pip --user 装到别的版本，不影响 ansible-playbook 运行"
   fi
+  # 同名包被两处安装覆盖时，只看版本号会得出错误结论（现场真实踩过：
+  # 探测说 resolvelib 0.8.1，报错却是 1.1 才有的 identifier），所以把文件路径也打出来。
+  _gpy="$(galaxy_python 2>/dev/null || echo '未知')"
+  note "ansible-galaxy 解释器：${_gpy}"
+  _rprobe="$(resolvelib_probe)"
+  if [[ -n "${_rprobe}" ]]; then
+    note "resolvelib 实际加载：${_rprobe%%$'\t'*}  ${_rprobe#*$'\t'}"
+  fi
   if [[ -n "${_core}" && -n "${_res}" ]] \
      && _ver_ge "${_res}" 1.1 && ! _ver_ge "${_core}" 2.18; then
     wt "ansible-core < 2.18 配 resolvelib >= 1.1：ansible-galaxy 会报 find_matches() 错误"

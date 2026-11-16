@@ -115,13 +115,52 @@ ansible_core_version() {
     | sed -n 's/.*\[core \([0-9][0-9.]*\)\].*/\1/p' | head -n 1
 }
 
+# 找「ansible-galaxy 自己用的解释器」。
+# 为什么不能复用 ansible_python（它读的是 ansible-playbook 的 shebang）：
+# 现场见过 ansible-playbook 与 ansible-galaxy 来自两套安装（apt + pip、
+# /usr/local/bin 与 /usr/bin 各一份），版本探测读 A 的解释器、报错却来自 B，
+# 于是出现「探测到 resolvelib 0.8.1，可报错偏偏说 identifier」这种自相矛盾的提示。
+galaxy_python() {
+  local exe shebang interp
+  exe="$(command -v ansible-galaxy 2>/dev/null || true)"
+  [[ -n "${exe}" ]] || return 1
+  shebang="$(head -n 1 "${exe}" 2>/dev/null | tr -d '\r')"
+  [[ "${shebang}" == '#!'* ]] || return 1
+  interp="${shebang#\#!}"
+  case "${interp}" in
+    *"/env "*) interp="${interp##*/env }" ;;
+  esac
+  interp="${interp%% *}"
+  [[ -n "${interp}" ]] || return 1
+  command -v "${interp}" >/dev/null 2>&1 || return 1
+  printf '%s' "${interp}"
+}
+
 resolvelib_version() {
-  "$(ansible_python || echo python3)" - <<'PY' 2>/dev/null
+  local py
+  py="$(galaxy_python 2>/dev/null || ansible_python 2>/dev/null || echo python3)"
+  "${py}" - <<'PY' 2>/dev/null
 try:
     import importlib.metadata as md
     print(md.version("resolvelib"))
 except Exception:
     pass
+PY
+}
+
+# 供 doctor 用：把「哪个解释器、加载的是哪个 resolvelib 文件」一次说清，
+# 同名包被两处安装覆盖时（pip --user / pipx / apt）光看版本号会得出错误结论。
+resolvelib_probe() {
+  local py
+  py="$(galaxy_python 2>/dev/null || ansible_python 2>/dev/null || echo python3)"
+  "${py}" - <<'PY' 2>/dev/null
+import importlib.metadata as md
+import resolvelib
+try:
+    ver = md.version("resolvelib")
+except Exception:
+    ver = "未知"
+print("%s\t%s" % (ver, getattr(resolvelib, "__file__", "?")))
 PY
 }
 
@@ -139,22 +178,42 @@ preflight_collections() {
   return 0
 }
 
-# 把「为什么错 + 怎么修」一次说清，避免现场去搜英文报错
+# 把「为什么错 + 怎么修」一次说清，避免现场去搜英文报错。
+# 参数（可选）：identifier = 实际报错里出现了 find_matches() ... identifier，是硬证据
 galaxy_hint() {
+  local mode="${1:-}" real_py
+  real_py="$(galaxy_python 2>/dev/null || echo '未知')"
   printf '\n'
   warn "ansible-galaxy 依赖解析不可用：ansible-core ${K8SPREP_ANSIBLE_CORE:-未知} + resolvelib ${K8SPREP_RESOLVELIB:-未知}"
+  dim "  ansible-galaxy 解释器：${real_py}"
+
+  # 版本号看着没问题却仍然报 identifier，说明「探测的 python」不是「跑 galaxy 的 python」
+  if [[ "${mode}" == "identifier" ]] && ! _ver_ge "${K8SPREP_RESOLVELIB:-0}" 1.1; then
+    printf '\n'
+    warn "版本号对不上：探测到 resolvelib ${K8SPREP_RESOLVELIB:-未知}，但报错证明实际加载的是 >= 1.1"
+    printf '    同名包被两处安装覆盖了（apt 一套、pip/pipx 一套）。先看清楚是谁：
+      head -1 "$(command -v ansible-galaxy)"
+      %s -c "import resolvelib; print(resolvelib.__file__)"
+      ansible-galaxy --version
+' "${real_py}"
+  fi
+
   cat <<'EOF'
+
   原因：resolvelib >= 1.1 改了 AbstractProvider.find_matches() 的签名（新增 identifier），
         ansible-core < 2.18 的 CollectionDependencyProvider 仍按老签名实现，两者不兼容。
         报错形如：find_matches() got an unexpected keyword argument 'identifier'
 
-  任选一条修复（第一条最省事）：
-    1) 降 resolvelib：   pip3 install 'resolvelib>=0.5.3,<1.1'
-    2) 升 ansible-core： pip3 install -U 'ansible-core>=2.18'
-    3) 完全离线/不让装包：用 tar 包直接铺开，绕过 galaxy
+  这条错**不影响 check**：体检全部用 builtin 模块 + shell 探针，零 collection 依赖。
+  只有 apply datadisk（ansible.posix）和 apply datalayout（community.general）需要它们。
+
+  修法任选（第 1、2 条要能装包；第 3 条纯离线）：
+    1) 降到已有版本：  pip3 install 'resolvelib<1.1'
+    2) 升 ansible-core：pip3 install -U 'ansible-core>=2.15'
+    3) 完全离线/不让装包：把 collection 的 tar 包直接铺开，绕过 galaxy
          mkdir -p ~/.ansible/collections/ansible_collections
-         tar -xzf ansible-posix-*.tar.gz* -C /tmp/gal
-         tar -xzf community-general-*.tar.gz* -C /tmp/gal
+         tar -xzf ansible-posix-*.tar.gz -C /tmp/gal
+         tar -xzf community-general-*.tar.gz -C /tmp/gal
          cp -r /tmp/gal/ansible_collections/* ~/.ansible/collections/ansible_collections/
 
   验证：
