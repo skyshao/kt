@@ -6,8 +6,9 @@
 #   ./k8s-prep check time,ports    -> 只跑两个模块 + report
 #   ./k8s-prep apply time          -> 只有支持 apply 的模块才允许
 #
-# 每个模块内部先跑只读采集（check.yml），再按 prep_mode 决定是否进入 apply.yml。
-# 所有 apply 动作在落盘前都会调用 lib/tasks/backup.yml 把原文件拉回 backup/。
+# 本文件只做检查：每个 play 走 roles/<模块>/tasks/main.yml -> check.yml（全 builtin + shell 探针）。
+# 落盘动作在根目录 apply.yml（tags: apply-<模块>），两者不共用执行路径 —— 这样没装
+# ansible.posix / community.general 时，体检也一定能跑完。
 # ============================================================================
 
 - name: "模块 | 节点连通与登录台账"
@@ -76,9 +77,4 @@
   roles:
     - ports
 
-- name: "汇总报告"
-  hosts: all
-  gather_facts: false
-  tags: [report]
-  roles:
-    - report
+- import_playbook: play-report.yml

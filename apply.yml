@@ -1,0 +1,101 @@
+---
+# ============================================================================
+# k8s-prep 落地编排：只放会改机器的动作，由 ./k8s-prep apply <模块> 调用。
+#
+#   ./k8s-prep apply time            -> --tags apply-time
+#   ./k8s-prep apply time,dns        -> --tags apply-time,apply-dns
+#
+# 为什么和 site.yml 分开：apply 里的 time / datadisk / datalayout 需要
+# ansible.posix 与 community.general；体检不应该被这几个模块的依赖拖住。
+# 分开之后，collection 没装也能完整跑完 check。
+#
+# 每个 play 先跑一遍只读采集（check.yml，全 builtin，静态引入没问题），因为 apply 里
+# 判断「要不要改」全靠 probe 里的现状；然后在落盘前调用 lib/tasks/backup.yml 备份原文件。
+#
+# apply 那一步刻意用 include_role（动态）而不是 import_role（静态）：静态引入会让
+# 「apply time」也必须解析 datadisk 的 lvg/lvol 等 collection 模块，没装就直接报错。
+# 动态引入只在任务真被执行时才加载，配合 --tags 就能做到「选哪个模块只解析哪个模块」。
+# ============================================================================
+
+- name: "配置 | 主机名与节点解析"
+  hosts: all
+  gather_facts: false
+  tags: [apply-hosts]
+  tasks:
+    - import_role:
+        name: hosts
+        tasks_from: check
+    - name: 落地
+      ansible.builtin.include_role:
+        name: hosts
+        tasks_from: apply
+
+- name: "配置 | 时区与时间同步"
+  hosts: all
+  gather_facts: false
+  tags: [apply-time]
+  tasks:
+    - import_role:
+        name: time
+        tasks_from: check
+    - name: 落地
+      ansible.builtin.include_role:
+        name: time
+        tasks_from: apply
+
+- name: "配置 | 数据盘（高危，分批）"
+  hosts: all
+  gather_facts: false
+  serial: "{{ disk_batch_size | default('20%') }}"
+  any_errors_fatal: false
+  max_fail_percentage: 30
+  tags: [apply-datadisk]
+  tasks:
+    - import_role:
+        name: datadisk
+        tasks_from: check
+    - name: 落地
+      ansible.builtin.include_role:
+        name: datadisk
+        tasks_from: apply
+
+- name: "配置 | 容器数据落位"
+  hosts: all
+  gather_facts: false
+  tags: [apply-datalayout]
+  tasks:
+    - import_role:
+        name: datalayout
+        tasks_from: check
+    - name: 落地
+      ansible.builtin.include_role:
+        name: datalayout
+        tasks_from: apply
+
+- name: "配置 | 容器运行时"
+  hosts: all
+  gather_facts: false
+  tags: [apply-runtime]
+  tasks:
+    - import_role:
+        name: runtime
+        tasks_from: check
+    - name: 落地
+      ansible.builtin.include_role:
+        name: runtime
+        tasks_from: apply
+
+- name: "配置 | DNS 解析"
+  hosts: all
+  gather_facts: false
+  tags: [apply-dns]
+  tasks:
+    - import_role:
+        name: dns
+        tasks_from: check
+    - name: 落地
+      ansible.builtin.include_role:
+        name: dns
+        tasks_from: apply
+
+- import_playbook: play-report.yml

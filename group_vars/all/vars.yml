@@ -4,8 +4,12 @@
 #
 # 三个文件分工：
 #   inventory/hosts.yml         节点 IP / 分组 / 数据盘设备
-#   group_vars/all.yml          本文件：策略、阈值、开关
-#   group_vars/all_vault.yml    加密登录台账：账号口令（./k8s-prep vault edit 修改）
+#   group_vars/all/vars.yml     本文件：策略、阈值、开关
+#   group_vars/all/vault.yml    加密登录台账：账号口令（./k8s-prep vault edit 修改）
+#
+# 为什么台账必须放在 group_vars/all/ 目录里：Ansible 只按「组名」匹配
+# group_vars/<组名>.yml。以前叫 group_vars/all_vault.yml，而 all_vault 不是组名，
+# 那个文件根本不会被加载，表现就是 vault_default_password is undefined。
 # ============================================================================
 
 # ---------------------------------------------------------------- 1. 登录台账
@@ -16,20 +20,29 @@
 #   其余走 vault_default_*
 
 prep_group_cred: >-
-  {{ (vault_group_credentials | default({}) | dict2items
+  {{ (vault_group_credentials | default({}, true) | dict2items
       | selectattr('key', 'in', group_names)
       | map(attribute='value') | list | first) | default({}, true) }}
 
-prep_host_cred: "{{ (vault_credentials | default({})).get(inventory_hostname) | default({}, true) }}"
+prep_host_cred: "{{ (vault_credentials | default({}, true)).get(inventory_hostname) | default({}, true) }}"
 
 prep_cred: "{{ prep_group_cred | combine(prep_host_cred, recursive=True) }}"
 
-ansible_user: "{{ prep_cred.user | default(vault_default_user, true) }}"
-ansible_password: "{{ prep_cred.password | default(vault_default_password, true) or omit }}"
-ansible_become_password: "{{ prep_cred.become_password | default(vault_default_become_password, true) or omit }}"
-ansible_port: "{{ prep_cred.port | default(vault_default_port | default(22)) }}"
-ansible_ssh_private_key_file: "{{ prep_cred.key_file | default(vault_default_key_file, true) or omit }}"
-ansible_become: "{{ (prep_cred.user | default(vault_default_user, true)) != 'root' }}"
+# 台账里可能一个字段都没填（新建台账、模板还没编辑）。这里逐个 default 兜底，
+# 否则 Ansible 会在建连时报 "The field 'password' has an invalid value" ——
+# 那种报错只会说 vault_default_password 未定义，看不出要去改台账。
+prep_default_user: "{{ vault_default_user | default('root', true) | default('root') }}"
+prep_default_password: "{{ vault_default_password | default('', true) }}"
+prep_default_become_password: "{{ vault_default_become_password | default('', true) }}"
+prep_default_port: "{{ vault_default_port | default(22, true) | default(22) }}"
+prep_default_key_file: "{{ vault_default_key_file | default('', true) }}"
+
+ansible_user: "{{ prep_cred.user | default(prep_default_user, true) | default(prep_default_user) }}"
+ansible_password: "{{ prep_cred.password | default(prep_default_password, true) or omit }}"
+ansible_become_password: "{{ prep_cred.become_password | default(prep_default_become_password, true) or omit }}"
+ansible_port: "{{ prep_cred.port | default(prep_default_port, true) | default(prep_default_port) }}"
+ansible_ssh_private_key_file: "{{ prep_cred.key_file | default(prep_default_key_file, true) or omit }}"
+ansible_become: "{{ (prep_cred.user | default(prep_default_user, true) | default(prep_default_user)) != 'root' }}"
 ansible_become_method: sudo
 ansible_become_user: root
 

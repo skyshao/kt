@@ -10,7 +10,12 @@ K8SPREP_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 export K8SPREP_ROOT
 
 K8SPREP_INVENTORY="${K8SPREP_INVENTORY:-${K8SPREP_ROOT}/inventory/hosts.yml}"
-K8SPREP_VAULT_FILE="${K8SPREP_ROOT}/group_vars/all_vault.yml"
+# 加密台账放在 group_vars/all/ 目录里，与 all.yml 合并加载。
+# 不能叫 group_vars/all_vault.yml：Ansible 只按「组名」匹配 group_vars/<组名>.yml，
+# all_vault 不是组名，那个文件会被完全忽略（表现为 vault_default_password is undefined）。
+K8SPREP_GROUPVARS="${K8SPREP_ROOT}/group_vars/all"
+K8SPREP_VAULT_FILE="${K8SPREP_GROUPVARS}/vault.yml"
+K8SPREP_VAULT_EXAMPLE="${K8SPREP_GROUPVARS}/vault.yml.example"
 K8SPREP_VAULT_CLIENT="${K8SPREP_ROOT}/vault-pass-client.sh"
 K8SPREP_REGISTRY="${K8SPREP_ROOT}/lib/registry.py"
 
@@ -143,7 +148,7 @@ EOF
 # 只有 apply 阶段才用 collection 模块（check 全部用 builtin + shell 探针），
 # 所以 check 不该被「没装 collection」挡住。这里把缺哪些模块提前算出来，
 # 让报错从 couldn't resolve module/action 变成一句能照做的提示。
-K8SPREP_APPLY_MODULES="community.general.timezone community.general.filesystem \
+K8SPREP_APPLY_MODULES="community.general.filesystem \
 community.general.lvg community.general.lvol ansible.posix.mount"
 
 K8SPREP_MISSING_MODULES=""
@@ -171,13 +176,13 @@ PY
 }
 
 # 哪个模块在 apply 阶段需要哪些 collection 模块。
-# 按需收窄的价值：apply hosts / runtime / dns 一个 collection 模块都不用，
+# 按需收窄的价值：apply hosts / time / runtime / dns 一个 collection 模块都不用，
 # 不该被「没装 community.general」拦住。
+# 时区改用 timedatectl 实现（见 roles/time/tasks/apply.yml），所以 time 也不在表里。
 collection_modules_for() {
   local _m _out=""
   for _m in "$@"; do
     case "${_m}" in
-      time)       _out="${_out} community.general.timezone" ;;
       datadisk)   _out="${_out} community.general.filesystem community.general.lvg community.general.lvol ansible.posix.mount" ;;
       datalayout) _out="${_out} ansible.posix.mount" ;;
     esac
@@ -216,7 +221,8 @@ collections_hint() {
   printf '\n'
   warn "缺少 collection 模块：$1"
   cat <<'EOF'
-  apply 需要 ansible.posix 与 community.general；check 只用 builtin，不受影响。
+  只有 apply datadisk / datalayout 需要这两个 collection；
+  check、apply hosts/time/runtime/dns 只用 builtin，不受影响。
 
   任选一条装好：
     1) 能联网：  ansible-galaxy collection install -r requirements.yml
@@ -242,6 +248,38 @@ prepare_dirs() {
            "${K8SPREP_ROOT}/reports" \
            "${K8SPREP_ROOT}/backup" \
            "${K8SPREP_ROOT}/.facts"
+}
+
+# ---------------------------------------------------------------- 布局自愈
+# v1.0.x 及更早把参数放在 group_vars/all.yml、台账放在 group_vars/all_vault.yml。
+# 台账那个位置 Ansible 根本不加载（all_vault 不是组名），升级后必须挪到 group_vars/all/。
+# 这里做一次性搬迁，避免「git pull 之后凭据全空」这种莫名其妙的现象。
+migrate_layout() {
+  local gv="${K8SPREP_ROOT}/group_vars"
+  mkdir -p "${K8SPREP_GROUPVARS}"
+
+  if [[ -f "${gv}/all.yml" ]]; then
+    if [[ -f "${K8SPREP_GROUPVARS}/vars.yml" ]]; then
+      warn "检测到旧的 ${gv}/all.yml，但它已被 ${K8SPREP_GROUPVARS}/vars.yml 取代（同名目录存在时旧文件不再加载）"
+      info "已把旧文件改名为 ${gv}/all.yml.bak，确认无差异后可自行删除"
+      mv -f "${gv}/all.yml" "${gv}/all.yml.bak"
+    else
+      mv -f "${gv}/all.yml" "${K8SPREP_GROUPVARS}/vars.yml"
+      info "已迁移 ${gv}/all.yml -> group_vars/all/vars.yml"
+    fi
+  fi
+
+  if [[ -f "${gv}/all_vault.yml" ]]; then
+    if [[ -f "${K8SPREP_VAULT_FILE}" ]]; then
+      warn "同时存在旧台账 group_vars/all_vault.yml 与新台账 group_vars/all/vault.yml"
+      info "以新台账为准，旧文件已改名为 group_vars/all_vault.yml.bak"
+      mv -f "${gv}/all_vault.yml" "${gv}/all_vault.yml.bak"
+    else
+      mv -f "${gv}/all_vault.yml" "${K8SPREP_VAULT_FILE}"
+      chmod 600 "${K8SPREP_VAULT_FILE}" 2>/dev/null || true
+      info "已迁移加密台账 group_vars/all_vault.yml -> group_vars/all/vault.yml"
+    fi
+  fi
 }
 
 # ---------------------------------------------------------------- 配置校验
@@ -292,6 +330,64 @@ vault_args() {
   elif [[ -f "${K8SPREP_ROOT}/.vault_pass" ]]; then
     printf '%s\n' '--vault-password-file' "${K8SPREP_ROOT}/.vault_pass"
   fi
+}
+
+# ---------------------------------------------------------------- 台账内容自检
+# 为什么需要：Ansible 只有真正建连时才会取 ansible_password。台账里一个凭据都没填时，
+# 报错是 "The field 'password' has an invalid value ... 'vault_default_password' is undefined"，
+# 完全看不出该改哪个文件；更糟的是所有节点一起红，看不出是同一件事。
+# 这里在跑 playbook 之前先解密看一遍，直接说清缺什么、怎么补。
+K8SPREP_LEDGER_MSG=""
+
+# 解密输出台账内容（需要口令已在内存或已指定口令文件）
+ledger_view() {
+  local -a va=()
+  mapfile -t va < <(vault_args)
+  ((${#va[@]} > 0)) || return 2
+  ansible-vault view "${va[@]}" "${K8SPREP_VAULT_FILE}" 2>/dev/null
+}
+
+# 0=有凭据  1=台账里没有任何可用凭据  2=无法判定（解密失败/工具缺失）
+ledger_preflight() {
+  K8SPREP_LEDGER_MSG=""
+  local content has_pw=0 has_key=0 has_become=0
+  if ! content="$(ledger_view)"; then
+    K8SPREP_LEDGER_MSG="无法解密台账：Vault 口令不对，或 ansible-vault 不可用"
+    return 2
+  fi
+
+  # 字段名后面必须跟非空值（排除 `password: ""` 与整行注释）。
+  # 注意不能只匹配 "[[:space:]]password:"：vault_default_password 前面是下划线。
+  if grep -E '(^|[[:space:]_])password:[[:space:]]*[^[:space:]#]' <<<"${content}" \
+       | grep -qv 'become_password'; then has_pw=1; fi
+  if grep -qE '(^|[[:space:]_])key_file:[[:space:]]*[^[:space:]#]' <<<"${content}"; then has_key=1; fi
+  if grep -qE '(^|[[:space:]_])become_password:[[:space:]]*[^[:space:]#]' <<<"${content}"; then has_become=1; fi
+
+  # 还是模板占位值：登录必然失败，而且报错只会是 Permission denied，很难联想到台账没改
+  if grep -q 'CHANGE_ME' <<<"${content}"; then
+    K8SPREP_LEDGER_MSG="台账里仍是模板占位值 CHANGE_ME（还没填现场真实凭据）"
+    return 1
+  fi
+
+  if ((has_pw == 0 && has_key == 0)); then
+    K8SPREP_LEDGER_MSG="台账里没有任何密码或私钥：
+  vault_default_password / vault_default_key_file 为空
+  vault_credentials / vault_group_credentials 里也没有 password / key_file"
+    return 1
+  fi
+
+  # 非 root 账号没有 sudo 口令时，check 能跑（只读不需要提权），apply 一定卡在密码提示
+  if ((has_become == 0)); then
+    K8SPREP_LEDGER_MSG="密码/私钥已配置，但没有 vault_default_become_password —— 登录用户不是 root 时 apply 会卡在 sudo 提示"
+    return 3
+  fi
+
+  local _pw="无" _key="无" _bec="无"
+  if ((has_pw)); then _pw="有"; fi
+  if ((has_key)); then _key="有"; fi
+  if ((has_become)); then _bec="有"; fi
+  K8SPREP_LEDGER_MSG="密码 ${_pw} / 私钥 ${_key} / become 口令 ${_bec}"
+  return 0
 }
 
 # ---------------------------------------------------------------- 模块注册表

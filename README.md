@@ -78,7 +78,7 @@ syntax      仅校验 playbook 语法
 
 ## 登录台账（不打通互信）
 
-`group_vars/all_vault.yml`（ansible-vault 加密）里按三层维护：
+`group_vars/all/vault.yml`（ansible-vault 加密）里按三层维护：
 
 ```yaml
 vault_default_user: root            # 1) 默认账号
@@ -116,14 +116,30 @@ backup/time/bj-test-cpu-master01/20261114-093000/MANIFEST.txt
 
 ```
 k8s-prep/            主入口
-site.yml             编排：一个模块一个 play，tag 即模块名
+site.yml             体检编排：一个模块一个 play，tag 即模块名（全 builtin，不依赖 collection）
+apply.yml            落地编排：tag 为 apply-<模块>，只在 apply 时用
+play-report.yml      汇总报告 play（上面两个共用）
 modules/registry.yml 模块注册表（新增能力只改这里 + 加 role）
 lib/                 common.sh / registry.py / cmd-*.sh / tasks/*.yml（probe、备份、结论）
 roles/<module>/      tasks/{check,apply}.yml、files/*_probe.sh、templates/
-group_vars/          all.yml（参数）、all_vault.yml（加密台账，不入库）
+group_vars/all/      vars.yml（参数）、vault.yml（加密台账，不入库）
 inventory/           hosts.yml（现场清单）
 backup/ reports/ logs/  运行产物（按服务 / run_id 分目录）
 ```
+
+> `group_vars/all/` 是**目录**不是 `all.yml` 文件：Ansible 只按组名加载 `group_vars/<组名>.yml`，
+> 早先放在 `group_vars/all_vault.yml` 的台账从来没被读过（`all_vault` 不是组名），
+> 表现就是 `vault_default_password is undefined`。升级后第一次执行任意命令会自动搬到新位置。
+
+## 哪些动作需要 collection
+
+| 动作 | 是否需要 `ansible.posix` / `community.general` |
+| --- | --- |
+| `check`（全部 9 个模块） | **不需要**，全走 builtin 模块 + shell 探针 |
+| `apply hosts` / `time` / `runtime` / `dns` | **不需要** |
+| `apply datadisk` / `datalayout` | 需要（`filesystem` / `lvg` / `lvol` / `mount`） |
+
+`apply datadisk` / `datalayout` 之前会先按所选模块查一遍，缺了直接给装法，不会甩一句 Ansible 的 `ERROR!`。
 
 ## 控制机要求
 

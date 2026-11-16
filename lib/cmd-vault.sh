@@ -9,13 +9,13 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 source ./lib/common.sh
 
 VAULT_FILE="$K8SPREP_VAULT_FILE"
-EXAMPLE="group_vars/all_vault.yml.example"
+EXAMPLE="$K8SPREP_VAULT_EXAMPLE"
 
 usage() {
   cat <<'EOF'
 用法: ./k8s-prep vault <子命令>
 
-  init       由模板生成 group_vars/all_vault.yml 并加密（首次执行）
+  init       由模板生成 group_vars/all/vault.yml 并加密（首次执行）
   edit       编辑台账（填入/修改现场账号口令）
   view       查看明文（注意终端留痕，看完清屏）
   names      只列出变量名，不显示取值
@@ -39,6 +39,7 @@ case "$SUB" in
   init)
     [[ -f "$VAULT_FILE" ]] && die "$VAULT_FILE 已存在。修改用 vault edit，换口令用 vault rekey"
     [[ -f "$EXAMPLE" ]] || die "缺少模板 $EXAMPLE"
+    mkdir -p "$(dirname "$VAULT_FILE")"
     cp "$EXAMPLE" "$VAULT_FILE"
     chmod 600 "$VAULT_FILE"
     info "已由模板生成 $VAULT_FILE"

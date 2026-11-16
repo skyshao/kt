@@ -64,7 +64,7 @@ else
 fi
 
 # ---------------------------------------------------------------- 2. collections
-printf '\n%s[2/5] Ansible Collections（只有 apply 需要）%s\n' "$C_BLU" "$C_OFF"
+printf '\n%s[2/5] Ansible Collections（只有 apply datadisk / datalayout 需要）%s\n' "$C_BLU" "$C_OFF"
 _rc=0
 _st="$(collection_modules_status ${K8SPREP_APPLY_MODULES})" || _rc=$?
 if ((_rc == 2)); then
@@ -122,7 +122,22 @@ if [[ -f "${K8SPREP_VAULT_FILE}" ]]; then
     ok "口令来源：./.vault_pass"
   else
     wt "未设置口令来源 —— 每次执行会交互询问一次（只存进程内存，可接受）"
+    if [[ -t 0 ]]; then ensure_vault_password; fi
   fi
+
+  # 台账加密了不代表填了东西：空台账会让所有节点在建连阶段一起失败
+  _led_rc=0
+  ledger_preflight || _led_rc=$?
+  case "${_led_rc}" in
+    0) ok "台账内容：${K8SPREP_LEDGER_MSG}" ;;
+    3) wt "台账内容：${K8SPREP_LEDGER_MSG}"
+       note "补一行 vault_default_become_password（与登录口令相同），否则 apply 时 sudo 会卡住" ;;
+    1) ng "台账内容是空的 —— 所有节点都会认证失败"
+       note "./k8s-prep vault edit 填 vault_default_user / vault_default_password / vault_default_become_password"
+       note "字段说明见 group_vars/all/vault.yml.example" ;;
+    *) wt "台账内容无法判定：${K8SPREP_LEDGER_MSG}"
+       note "口令对不对、ansible-vault 在不在：./k8s-prep vault check" ;;
+  esac
 else
   ng "台账不存在：${K8SPREP_VAULT_FILE}"
   note "执行 ./k8s-prep vault init 生成，再 ./k8s-prep vault edit 填现场凭据"
@@ -139,20 +154,42 @@ for _d in logs reports backup; do
   fi
 done
 
-# ---------------------------------------------------------------- 剧本引用方式
-printf '\n%s[补充] 剧本引用方式%s\n' "$C_BLU" "$C_OFF"
+# ---------------------------------------------------------------- 剧本布局
+printf '\n%s[补充] 剧本与配置布局%s\n' "$C_BLU" "$C_OFF"
 _stale=""
 for _f in "${K8SPREP_ROOT}"/roles/*/tasks/main.yml; do
   [[ -f "${_f}" ]] || continue
-  if grep -qE '^- import_tasks: apply\.yml' "${_f}"; then
+  # 新布局下 role 只引 check.yml；出现 apply 相关引用就是旧版
+  # 只认非注释行：role 的注释里会提到 apply.yml（说明为什么拆开），别误判
+  if grep -vE '^[[:space:]]*#' "${_f}" | grep -qE 'apply\.yml|tasks_from:[[:space:]]*apply'; then
     _stale="${_stale} ${_f#${K8SPREP_ROOT}/}"
   fi
 done
 if [[ -n "${_stale}" ]]; then
-  ng "仍是旧版静态引用（check 会连 apply.yml 一起解析）：${_stale}"
+  ng "role 仍在引用 apply（旧版布局，check 会连 apply 一起解析）：${_stale}"
   note "修：git reset --hard origin/main  然后重跑 ./k8s-prep doctor"
 else
-  ok "role 用 include_tasks 动态引入 → check 不受 collection 影响"
+  ok "role 只引 check.yml；落盘动作在 apply.yml（tags: apply-<模块>）"
+fi
+if [[ -f "${K8SPREP_ROOT}/apply.yml" ]]; then
+  ok "apply.yml 存在（落地编排）"
+else
+  ng "缺少 apply.yml —— apply 分支无法执行"
+  note "修：git reset --hard origin/main"
+fi
+if [[ -f "${K8SPREP_ROOT}/group_vars/all.yml" ]]; then
+  wt "发现旧路径 group_vars/all.yml —— 同名目录存在时它不会被加载"
+  note "下次执行任意命令会自动迁移到 group_vars/all/vars.yml"
+fi
+if [[ -f "${K8SPREP_ROOT}/group_vars/all_vault.yml" ]]; then
+  wt "发现旧路径 group_vars/all_vault.yml —— all_vault 不是组名，Ansible 从不加载它"
+  note "下次执行任意命令会自动迁移到 group_vars/all/vault.yml"
+fi
+if [[ -f "${K8SPREP_GROUPVARS}/vars.yml" ]]; then
+  ok "参数文件：group_vars/all/vars.yml"
+else
+  ng "缺少 group_vars/all/vars.yml —— 全部策略参数都会缺失"
+  note "修：git reset --hard origin/main"
 fi
 
 # ---------------------------------------------------------------- 结论

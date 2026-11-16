@@ -3,6 +3,8 @@ inventory/hosts.yml
 inventory/*.local.yml
 
 # ---- 凭据：只允许 .example 入库 ----
+group_vars/all/vault.yml
+# 旧版位置（v1.0.x 及更早），保留一条防止误提交
 group_vars/all_vault.yml
 .vault_pass
 .vault_pass.*

@@ -139,6 +139,11 @@ if [[ "$CMD_" == "list" ]]; then
   exit 0
 fi
 
+# ---------------------------------------------------------------- 布局自愈
+# v1.0.x 把台账放在 group_vars/all_vault.yml，而 Ansible 只加载 group_vars/<组名>.yml，
+# all_vault 不是组名 —— 那个文件从来没被读过。升级后统一搬到 group_vars/all/。
+migrate_layout
+
 # ---------------------------------------------------------------- doctor
 # 环境自检刻意放在 require_ansible / require_vault 之前：ansible 没装、台账没生成
 # 这些恰恰是最常见的卡点，doctor 要把它们报出来，而不是自己也跟着死掉。
@@ -206,6 +211,40 @@ require_vault
 ensure_vault_password
 mapfile -t VAULT_ARGS < <(vault_args)
 
+# 台账里一个凭据都没填时，Ansible 的报错是「The field 'password' has an invalid value」，
+# 只会说 vault_default_password 未定义，看不出该改哪个文件。这里先解密看一遍。
+_led_rc=0
+ledger_preflight || _led_rc=$?
+if ((_led_rc == 1)); then
+  printf '\n'
+  if [[ "${K8SPREP_SKIP_LEDGER_CHECK:-0}" == "1" ]]; then
+    warn "登录台账为空（K8SPREP_SKIP_LEDGER_CHECK=1，按 ssh-agent/免密登录继续）：${K8SPREP_LEDGER_MSG}"
+  else
+    die "登录台账里没有可用凭据，所有节点都会认证失败：
+  ${K8SPREP_LEDGER_MSG}
+  文件：${K8SPREP_VAULT_FILE}
+
+  按现场账号填写：./k8s-prep vault edit
+  模板（含三档优先级示例）：group_vars/all/vault.yml.example
+
+  至少要有一种：
+    vault_default_user: ubuntu
+    vault_default_password: \"现场口令\"        # 用密码登录
+    vault_default_become_password: \"现场口令\"  # 非 root 账号必需，否则 sudo 会卡住
+  或
+    vault_default_key_file: ~/.ssh/id_rsa         # 用私钥登录
+
+  确认走 ssh-agent 免密时，可跳过本检查：K8SPREP_SKIP_LEDGER_CHECK=1 ./k8s-prep ${CMD_}"
+  fi
+elif ((_led_rc == 3)); then
+  warn "登录台账：${K8SPREP_LEDGER_MSG}"
+  dim "  只跑 check 无影响；apply 前请补 vault_default_become_password"
+elif ((_led_rc == 0)); then
+  dim "登录台账：${K8SPREP_LEDGER_MSG}"
+else
+  warn "登录台账内容无法判定：${K8SPREP_LEDGER_MSG}"
+fi
+
 COMMON=(-i "$INVENTORY" "${VAULT_ARGS[@]}")
 [[ -n "$LIMIT" ]]   && COMMON+=(--limit "$LIMIT")
 [[ -n "$FORKS" ]]   && COMMON+=(--forks "$FORKS")
@@ -219,8 +258,22 @@ fi
 
 # ---------------------------------------------------------------- syntax
 if [[ "$CMD_" == "syntax" ]]; then
-  step "校验 playbook 语法"
-  exec ansible-playbook "${COMMON[@]}" site.yml --syntax-check -e "prep_run_id=${K8SPREP_RUN_ID}"
+  step "校验检查侧剧本语法（site.yml）"
+  ansible-playbook "${COMMON[@]}" site.yml --syntax-check -e "prep_run_id=${K8SPREP_RUN_ID}"
+  step "校验落地侧剧本语法（apply.yml）"
+  ansible-playbook "${COMMON[@]}" apply.yml --syntax-check \
+    -e "prep_run_id=${K8SPREP_RUN_ID}" -e "prep_mode=apply"
+  # 语法通过不代表能落地：datadisk / datalayout 的 apply 是运行时动态引入的，
+  # 缺 collection 只有真正执行到才会报错，这里提前说一声。
+  _sy_rc=0
+  check_collection_modules || _sy_rc=$?
+  if ((_sy_rc == 1)); then
+    warn "collection 未就绪：apply datadisk / datalayout 会失败（apply hosts/time/runtime/dns 不受影响）"
+    dim "  缺：${K8SPREP_MISSING_MODULES}"
+    dim "  装：ansible-galaxy collection install -r requirements.yml"
+  fi
+  info "语法校验完成 ✓"
+  exit 0
 fi
 
 # ---------------------------------------------------------------- report 单跑
@@ -230,6 +283,7 @@ if [[ "$CMD_" == "report" ]]; then
 fi
 
 # ---------------------------------------------------------------- check / apply
+PLAYBOOK=site.yml
 case "$CMD_" in
   check)
     if ((${#POSARGS[@]} > 0)); then
@@ -246,9 +300,10 @@ case "$CMD_" in
     TAGS=""
     for m in "${_mods[@]}"; do
       module_can_apply "$m" || die "模块 ${m} 不支持 apply（只做检查），请用 ./k8s-prep check ${m}"
-      TAGS="${TAGS:+$TAGS,}${m}"
+      TAGS="${TAGS:+$TAGS,}apply-${m}"
     done
     PREP_MODE=apply
+    PLAYBOOK=apply.yml
     ;;
   *)
     die "未知命令：$CMD_（用 -h 查看帮助）"
@@ -321,7 +376,7 @@ $STRICT       && EXTRA_VARS+=("prep_strict=true")
 LOG_FILE="${K8SPREP_ROOT}/logs/${PREP_MODE}-${K8SPREP_RUN_ID}.log"
 
 if $LIST_HOSTS; then
-  exec ansible-playbook "${COMMON[@]}" site.yml --list-hosts --tags "$TAGS" \
+  exec ansible-playbook "${COMMON[@]}" "${PLAYBOOK}" --list-hosts --tags "$TAGS" \
        $(for ev in "${EXTRA_VARS[@]}"; do printf -- '-e %q ' "$ev"; done)
 fi
 
@@ -336,7 +391,7 @@ if [[ "$PREP_MODE" == "apply" && "$TAGS" == *datadisk* ]] && ! $DRY_RUN; then
     --limit "${LIMIT:-all}" 2>/dev/null | grep -E '"(msg|ok|changed)"' | head -40 || true
 fi
 
-CMD=(ansible-playbook "${COMMON[@]}" site.yml --tags "$TAGS")
+CMD=(ansible-playbook "${COMMON[@]}" "${PLAYBOOK}" --tags "$TAGS")
 for ev in "${EXTRA_VARS[@]}"; do CMD+=(-e "$ev"); done
 $DRY_RUN && CMD+=(--check)
 $DIFF    && CMD+=(--diff)

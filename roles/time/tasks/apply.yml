@@ -21,8 +21,29 @@
       - /etc/localtime
 
 - name: 设置时区
-  community.general.timezone:
-    name: "{{ timezone }}"
+  # 用 timedatectl 而不是 community.general.timezone：
+  # 时区是最早要落盘的一步，不该因为「没装 collection」卡住；一条命令就够，
+  # 幂等靠 check 阶段采集到的 probe['timezone'] 判断。
+  block:
+    - name: 时区 | 确认 timedatectl 可用
+      ansible.builtin.command: timedatectl show -p Timezone --value
+      register: _tz_now
+      changed_when: false
+      check_mode: false
+      failed_when: false
+
+    - name: 时区 | timedatectl 不可用则提示手工处理
+      ansible.builtin.assert:
+        that: (_tz_now.rc | default(1)) == 0
+        fail_msg: >-
+          {{ inventory_hostname }} 上 timedatectl 不可用（非 systemd 系统？）。
+          手工执行：ln -sf /usr/share/zoneinfo/{{ timezone }} /etc/localtime
+        quiet: true
+
+    - name: 时区 | 设置为 {{ timezone }}
+      ansible.builtin.command: "timedatectl set-timezone {{ timezone }}"
+      when: (_tz_now.stdout | default('') | trim) != timezone
+      changed_when: true
 
 # ---------------------------------------------------------------- chrony
 - name: 配置 chrony
