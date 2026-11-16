@@ -1,7 +1,7 @@
 ---
 # ============================================================================
 # 台账覆盖情况：每台机器到底在用哪一层凭据
-#   host    -> group_vars/all_vault.yml 的 vault_credentials.<主机名>
+#   host    -> group_vars/all/vault.yml 的 vault_credentials.<主机名>
 #   group   -> vault_group_credentials.<组名>
 #   default -> vault_default_*
 # 这一条会写进报告，交付时一眼能看出哪几台是特例。

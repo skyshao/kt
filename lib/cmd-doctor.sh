@@ -37,6 +37,16 @@ else
   ng "未找到 ssh 客户端"
 fi
 
+# 用口令登录节点时，Ansible 靠 sshpass 代替人应答口令提示；
+# 缺它时报的是 "you must install the sshpass program"，看着像登录失败，实际是缺工具。
+if command -v sshpass >/dev/null 2>&1; then
+  ok "sshpass $(sshpass -V 2>&1 | head -n 1 | awk '{print $2}')（口令登录用）"
+else
+  wt "未找到 sshpass —— 台账里配了口令登录时会直接失败（报 you must install the sshpass program）"
+  note "sudo apt-get install -y sshpass   /   sudo dnf install -y sshpass"
+  note "只配私钥且 vault_default_password 留空才不需要它（填了口令就会调 sshpass）"
+fi
+
 if command -v ansible-playbook >/dev/null 2>&1; then
   _core="$(ansible_core_version)"
   _res="$(resolvelib_version)"
@@ -131,7 +141,9 @@ if [[ -f "${K8SPREP_VAULT_FILE}" ]]; then
   case "${_led_rc}" in
     0) ok "台账内容：${K8SPREP_LEDGER_MSG}" ;;
     3) wt "台账内容：${K8SPREP_LEDGER_MSG}"
-       note "补一行 vault_default_become_password（与登录口令相同），否则 apply 时 sudo 会卡住" ;;
+       note "补一行 vault_default_become_password（通常与登录口令相同），否则 sudo 会卡住"
+       note "Ubuntu 的 ubuntu 账号就是这样：root 无口令，只能登录后 sudo -i，必须给 sudo 口令"
+       note "目标机已配 NOPASSWD 免密 sudo 的可以不填" ;;
     1) ng "台账内容是空的 —— 所有节点都会认证失败"
        note "./k8s-prep vault edit 填 vault_default_user / vault_default_password / vault_default_become_password"
        note "字段说明见 group_vars/all/vault.yml.example" ;;

@@ -338,6 +338,9 @@ vault_args() {
 # 完全看不出该改哪个文件；更糟的是所有节点一起红，看不出是同一件事。
 # 这里在跑 playbook 之前先解密看一遍，直接说清缺什么、怎么补。
 K8SPREP_LEDGER_MSG=""
+K8SPREP_LEDGER_HAS_PW=0
+K8SPREP_LEDGER_HAS_KEY=0
+K8SPREP_LEDGER_HAS_BECOME=0
 
 # 解密输出台账内容（需要口令已在内存或已指定口令文件）
 ledger_view() {
@@ -347,21 +350,34 @@ ledger_view() {
   ansible-vault view "${va[@]}" "${K8SPREP_VAULT_FILE}" 2>/dev/null
 }
 
-# 0=有凭据  1=台账里没有任何可用凭据  2=无法判定（解密失败/工具缺失）
+# 0=有凭据  1=台账里没有任何可用凭据  2=无法判定（解密失败/工具缺失）  3=缺 become 口令
 ledger_preflight() {
   K8SPREP_LEDGER_MSG=""
+  K8SPREP_LEDGER_HAS_PW=0
+  K8SPREP_LEDGER_HAS_KEY=0
+  K8SPREP_LEDGER_HAS_BECOME=0
   local content has_pw=0 has_key=0 has_become=0
   if ! content="$(ledger_view)"; then
     K8SPREP_LEDGER_MSG="无法解密台账：Vault 口令不对，或 ansible-vault 不可用"
     return 2
   fi
 
-  # 字段名后面必须跟非空值（排除 `password: ""` 与整行注释）。
-  # 注意不能只匹配 "[[:space:]]password:"：vault_default_password 前面是下划线。
-  if grep -E '(^|[[:space:]_])password:[[:space:]]*[^[:space:]#]' <<<"${content}" \
-       | grep -qv 'become_password'; then has_pw=1; fi
-  if grep -qE '(^|[[:space:]_])key_file:[[:space:]]*[^[:space:]#]' <<<"${content}"; then has_key=1; fi
-  if grep -qE '(^|[[:space:]_])become_password:[[:space:]]*[^[:space:]#]' <<<"${content}"; then has_become=1; fi
+  # 判断「填了没」之前先归一化：去掉空字符串字面量 "" / '' 和行尾注释。
+  # 为什么：YAML 里"留空"有两种写法，整行删掉，或写成 ""。而引号本身也是字符，
+  # 只按「冒号后面有东西」判断的话 `become_password: ""` 会被算成已填写，
+  # 非 root 账号没给 sudo 口令时预检就会给出「become 口令 有」，把真问题盖住，
+  # 一直要到 Ansible 建连才报 Missing sudo password。
+  local norm
+  norm="$(sed -E "s/\"\"//g; s/''//g; s/[[:space:]]+#.*\$//" <<<"${content}")"
+
+  # 字段名必须落在「行首 / 空白 / 花括号 / 逗号」之后：
+  #   `become_password:` 前面是字母 e，不会被当成 password；
+  #   `vault_default_password:` 前面是下划线，用左侧分支显式覆盖。
+  # 值必须是非空白、非注释、非 , } 的字符（flow 样式留空会剩下一个逗号）。
+  local _v='[[:space:]]*[^[:space:]#,}]'
+  if grep -qE "(^|[[:space:]{,])(vault_default_password|password):${_v}" <<<"${norm}"; then has_pw=1; fi
+  if grep -qE "(^|[[:space:]{,])(vault_default_key_file|key_file):${_v}" <<<"${norm}"; then has_key=1; fi
+  if grep -qE "(^|[[:space:]{,])(vault_default_become_password|become_password):${_v}" <<<"${norm}"; then has_become=1; fi
 
   # 还是模板占位值：登录必然失败，而且报错只会是 Permission denied，很难联想到台账没改
   if grep -q 'CHANGE_ME' <<<"${content}"; then
@@ -376,9 +392,15 @@ ledger_preflight() {
     return 1
   fi
 
-  # 非 root 账号没有 sudo 口令时，check 能跑（只读不需要提权），apply 一定卡在密码提示
+  K8SPREP_LEDGER_HAS_PW=${has_pw}
+  K8SPREP_LEDGER_HAS_KEY=${has_key}
+  K8SPREP_LEDGER_HAS_BECOME=${has_become}
+
+  # 非 root 账号（Ubuntu 的 ubuntu 账号是典型）没填 sudo 口令时，所有需要提权的地方都会卡住。
+  # 注意 check 也要提权：探针要读 /etc/ssh/sshd_config、/etc/sudoers.d 等 root 文件。
+  # 这里只给 warn 不阻断：root 直连、或目标机配了 NOPASSWD 免密 sudo 的场景本来就不需要它。
   if ((has_become == 0)); then
-    K8SPREP_LEDGER_MSG="密码/私钥已配置，但没有 vault_default_become_password —— 登录用户不是 root 时 apply 会卡在 sudo 提示"
+    K8SPREP_LEDGER_MSG="密码/私钥已配置，但没有 vault_default_become_password —— 登录账号不是 root、且 sudo 要口令时会卡在 sudo 密码提示（root 直连或 NOPASSWD 免密可忽略）"
     return 3
   fi
 
@@ -388,6 +410,35 @@ ledger_preflight() {
   if ((has_become)); then _bec="有"; fi
   K8SPREP_LEDGER_MSG="密码 ${_pw} / 私钥 ${_key} / become 口令 ${_bec}"
   return 0
+}
+
+# ---------------------------------------------------------------- sshpass 自检
+# Ansible 的 ssh 连接插件在「用口令登录」时不会自己实现交互，它把密码交给 sshpass 喂给 ssh。
+# 缺了 sshpass 报的是 "to use the 'ssh' connection type with passwords ... you must install
+# the sshpass program"，和网络、账号都无关，但很容易被当成登录失败去反复核对台账。
+# 只在「台账里有口令且没有指定私钥」时才需要它。
+# 只在「台账里有口令」时才需要它：ssh 连接插件一见到 ansible_password 就无条件套 sshpass，
+# 哪怕同时配了私钥、实际会用密钥认证也一样绕不过去。
+sshpass_preflight() {
+  ((K8SPREP_LEDGER_HAS_PW)) || return 0
+  if command -v sshpass >/dev/null 2>&1; then
+    return 0
+  fi
+  return 1
+}
+
+sshpass_hint() {
+  cat <<'EOS'
+  Ansible 用口令登录节点时必须借助 sshpass（它代替 ssh 应答口令提示）。
+  装法（控制机执行，按发行版选一条）：
+    Debian/Ubuntu : sudo apt-get install -y sshpass
+    RHEL/CentOS   : sudo yum install -y sshpass        # 或 dnf install -y sshpass
+    openEuler/麒麟 : sudo dnf install -y sshpass
+  不想装也行，两条替代路径任选：
+    1) 台账改成纯私钥登录：vault_default_key_file: ~/.ssh/id_rsa
+       同时把 vault_default_password 留空（只要填了口令，Ansible 就会调 sshpass）
+    2) 控制机已有 ssh-agent 免密：K8SPREP_SKIP_LEDGER_CHECK=1 ./k8s-prep check
+EOS
 }
 
 # ---------------------------------------------------------------- 模块注册表

@@ -29,6 +29,23 @@ vault_default_become_password: ""      # 用户是 root 时留空；非 root 需
 vault_default_port: 22
 vault_default_key_file: ""             # 用密钥认证时填控制机上的私钥路径，如 /root/.ssh/id_rsa
 
+# ---------------------------------------------------------------- Ubuntu / Debian
+# 云镜像和大多数 Ubuntu 装机都是「root 无口令，只有一个 sudo 用户」：
+#   - sshd 默认 PermitRootLogin prohibit-password，用 root + 口令登录会被拒
+#     （报 Permission denied，看着像密码错，其实是策略拒的）
+#   - 所以登录账号必须写 ubuntu（或现场实际用户），再靠 sudo 提到 root
+#   - sudo 要口令时，become_password 必须填（和登录口令一般相同）
+#     sudo 已配 NOPASSWD 免密时可以不填
+# 对照写法：
+#   vault_default_user: ubuntu
+#   vault_default_password: "Admin@120"          # 登录用
+#   vault_default_become_password: "Admin@120"   # sudo 用（sudo -i 时手输的那个）
+#
+# 三个字段的用途各不相同，不要混：
+#   user              ssh 登录账号
+#   password          ssh 登录口令（需控制机装 sshpass）
+#   become_password   sudo 提权口令（Ansible 走非交互 sudo，喂不进去就报 Missing sudo password）
+
 # ---------------------------------------------------------------- 按组覆盖
 # 多组同时命中时，取本文件中定义靠前的那个组
 vault_group_credentials: {}

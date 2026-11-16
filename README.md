@@ -93,6 +93,18 @@ vault_credentials:                  # 3) 按主机覆盖（优先级最高）
 
 控制机用台账里的凭据直连每台节点，**目标机 sshd 配置一行不改**，节点之间的互信状态与交付前完全一致。KubeKey 自身也是靠 `config-sample.yaml` 里的账号信息登录节点，不需要节点互信。
 
+三个字段各有各的用途，别混：`user` 是 ssh 登录账号，`password` 是 ssh 登录口令（需控制机装 `sshpass`），`become_password` 是 sudo 提权口令（Ansible 走非交互 sudo，喂不进去就报 `Missing sudo password`）。
+
+Ubuntu 默认是「root 无口令、只有 `ubuntu` 账号 + `sudo -i`」，这种机器要写成：
+
+```yaml
+vault_default_user: ubuntu
+vault_default_password: "Admin@120"          # 登录用
+vault_default_become_password: "Admin@120"   # sudo 用（就是 sudo -i 时手输的口令）
+```
+
+不能写成 `user: root`：Ubuntu 的 sshd 默认 `PermitRootLogin prohibit-password`，root 既无口令也不许口令登录，报的是 `Permission denied`。`become` 开关不用配，`vars.yml` 会按登录账号是否 root 自动判定。详见 `docs/01` §3.6。
+
 Vault 口令不落盘：交互输入只存进程内存，通过可执行 `vault-pass-client.sh` 传给 Ansible。也支持 `export K8SPREP_VAULT_PASSWORD=...`（流水线）或 `K8SPREP_VAULT_PASS_FILE=/path`。
 
 ## 备份

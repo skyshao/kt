@@ -238,11 +238,22 @@ if ((_led_rc == 1)); then
   fi
 elif ((_led_rc == 3)); then
   warn "登录台账：${K8SPREP_LEDGER_MSG}"
-  dim "  只跑 check 无影响；apply 前请补 vault_default_become_password"
+  dim "  check 也要提权（探针读 /etc/ssh/sshd_config 等 root 文件）；目标机配了 NOPASSWD 免密 sudo 时可忽略"
 elif ((_led_rc == 0)); then
   dim "登录台账：${K8SPREP_LEDGER_MSG}"
 else
   warn "登录台账内容无法判定：${K8SPREP_LEDGER_MSG}"
+fi
+
+# 口令登录依赖控制机上的 sshpass；缺它的报错与账号无关，容易被误判成密码错
+if ! sshpass_preflight; then
+  printf '\n'
+  if [[ "${K8SPREP_SKIP_LEDGER_CHECK:-0}" == "1" ]]; then
+    warn "控制机没有 sshpass，但已指定跳过台账检查（假定走 ssh-agent 免密）"
+  else
+    die "控制机缺少 sshpass，口令登录无法进行（与节点账号无关）：
+$(sshpass_hint)"
+  fi
 fi
 
 COMMON=(-i "$INVENTORY" "${VAULT_ARGS[@]}")
