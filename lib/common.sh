@@ -11,7 +11,7 @@ export K8SPREP_ROOT
 
 # 版本与提交号：现场排查第一件事是确认「跑的是哪份代码」。
 # 之前踩过：控制机上的工作区停在旧提交，报的是早已修掉的错误，双方对着不同代码讨论。
-K8SPREP_VERSION="1.2.3"
+K8SPREP_VERSION="1.2.4"
 K8SPREP_REV=""
 k8s_prep_rev() {
   if [[ -z "${K8SPREP_REV}" ]]; then
@@ -415,17 +415,15 @@ ensure_vault_password() {
 }
 
 # ---------------------------------------------------------------- 目标主机选择
-# 早年的写法不统一：exec / cp / fetch 用 -g（组）选目标，主命令用 -l（limit）。
-# 现场用起来像是两个冲突的参数（2026-11-16 反馈：-l k8s-master 与 -g all 混着试），
-# 但语义本来就是同一个：都是 ansible 的「主机模式」，只是名字不同。
-# 现在统一为一个参数，两个名字完全等价：
-#   -g/-l k8s_master                    组
-#   -g/-l bj-test-node01                单机
-#   -g/-l 'bj-test-*'                   通配
-#   -g/-l all                           全集（默认）
-#   -g/-l 'all:!bj-test-ix-node01'      排除某台
-#   -g/-l 'k8s_master:&bj-test-cpu-*'   交集（组里的一部分）
-# 两个同时给且取值不同 → 直接报错。若静默取一个，用户会以为在求交集，反而更难查。
+# 选目标只有一个参数 -g（早年 exec 用 -g、主命令用 -l，现场看着像两个冲突的开关，
+# 2026-11-16 起统一为 -g；-l 已删除，写 -l 会直接被判成未知选项并提示改用 -g）。
+# 取值是 ansible 的主机模式：
+#   -g k8s_master                    组
+#   -g bj-test-node01                单机
+#   -g 'bj-test-*'                   通配
+#   -g all                           全集（默认）
+#   -g 'all:!bj-test-ix-node01'      排除某台
+#   -g 'k8s_master:&bj-test-cpu-*'   交集（组里的一部分）
 K8SPREP_TARGET="all"
 _K8SPREP_TARGET_SET=""
 
@@ -433,9 +431,9 @@ k8s_target() {
   local opt="$1" val="${2:-}"
   [[ -n "$val" ]] || die "${opt} 需要指定目标主机：组名 / 主机名 / 通配符 / all"
   if [[ -n "${_K8SPREP_TARGET_SET}" && "${_K8SPREP_TARGET_SET}" != "$val" ]]; then
-    die "-g 和 -l 是同一个参数（目标主机），不能给两个不同的值：
+    die "-g 给重复了，而且取值不同：
   -g ${_K8SPREP_TARGET_SET}
-  -l ${val}
+  -g ${val}
   想表达「某组里的一部分」，用 ansible 的主机模式一次写完：
   -g 'k8s_master:&bj-test-cpu-master01'      交集
   -g 'all:!bj-test-ix-node01'                排除"

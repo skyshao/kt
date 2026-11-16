@@ -10,7 +10,7 @@ usage() {
   cat <<'EOF'
 用法: ./k8s-prep cp <本地路径> <远端路径> [选项]
 
-  -g, --group TARGET   目标主机（默认 all）。-l / --limit 是同一个参数的别名：
+  -g, --group TARGET   目标主机（默认 all）：
                          k8s_master / bj-test-node01 / 'bj-test-*' / all
                          'all:!bj-test-ix-node01' / 'k8s_master:&bj-test-cpu-*'
   -m, --mode MODE      远端权限，如 0644 / 0755
@@ -31,7 +31,7 @@ BECOME=false; REMOTE_BACKUP=false; LIST_ONLY=false
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    -g|--group|-l|--limit) k8s_target "$1" "${2:-}"; shift 2 ;;
+    -g|--group)     k8s_target "$1" "${2:-}"; shift 2 ;;
     -m|--mode)      MODE="$2"; shift 2 ;;
     -o|--owner)     OWNER="$2"; shift 2 ;;
     -f|--forks)     FORKS="$2"; shift 2 ;;
@@ -39,7 +39,10 @@ while [[ $# -gt 0 ]]; do
     --backup)       REMOTE_BACKUP=true; shift ;;
     --list-hosts)   LIST_ONLY=true; shift ;;
     -h|--help)      usage; exit 0 ;;
-    -*)             die "未知选项：$1" ;;
+    -l|--limit)     die "-l 已取消，目标主机统一用 -g：
+    你写的  -l ${2:-TARGET}
+    改成    -g ${2:-TARGET}" ;;
+    -*)             die "未知选项：$1（-h 查看帮助）" ;;
     *)
       if   [[ -z "$SRC"  ]]; then SRC="$1"
       elif [[ -z "$DEST" ]]; then DEST="$1"

@@ -28,16 +28,16 @@ less reports/prep-report-*.md  # GO / NO-GO
 
 # 2) 按需落地（每次改前自动备份）
 ./k8s-prep apply time
-./k8s-prep apply datadisk --yes-wipe -l bj-test-cpu-master01   # 先灰度一台
+./k8s-prep apply datadisk --yes-wipe -g bj-test-cpu-master01   # 先灰度一台
 ./k8s-prep apply hosts,dns
 
 # 3) 交接前复核：任何阻塞项直接失败
 ./k8s-prep check --strict
 
 # 随手用：批量执行 / 分发 / 收集
-#   选机器统一用 -g（或 -l，两者完全等价，别同时给不同值）
+#   选机器统一用 -g（只能用它：组名 / 主机名 / 通配 / all，也支持 :& 交集、:! 排除）
 ./k8s-prep exec -g all -a 'ss -lntp'
-./k8s-prep exec -l k8s_master -b -a 'ss -lntp'                 # 只主节点，-b 提权
+./k8s-prep exec -g k8s_master -b -a 'ss -lntp'                 # 只主节点，-b 提权
 ./k8s-prep exec -g 'all:!bj-test-ix-node01' -a 'uptime'         # 排除某台
 ./k8s-prep cp ./local.conf /etc/foo.conf -g k8s_master -b
 ./k8s-prep fetch /etc/containerd/config.toml -g all -b

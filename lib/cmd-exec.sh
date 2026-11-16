@@ -11,7 +11,7 @@ usage() {
   cat <<'EOF'
 用法: ./k8s-prep exec -a "命令" [选项]        或  ./k8s-prep exec "命令"
 
-  -g, --group TARGET   目标主机（默认 all）。-l / --limit 是同一个参数的别名：
+  -g, --group TARGET   目标主机（默认 all）：
                          k8s_master                  组
                          bj-test-node01              单机
                          'bj-test-*'                 通配
@@ -27,10 +27,25 @@ usage() {
 
 示例:
   ./k8s-prep exec -g all -a 'uptime'
-  ./k8s-prep exec -l all -a 'uptime'                 # -l 与 -g 等价
   ./k8s-prep exec -g k8s_worker -a 'ss -lntp' -f 30
   ./k8s-prep exec -g 'k8s_master:&bj-test-cpu-master01' -a 'uptime'
   ./k8s-prep exec -g all -m systemd -a 'name=chronyd state=restarted' -b
+
+拷贝 / 收集文件（exec 只负责跑命令；传文件用 cp / fetch，别用 -m copy 手拼参数）:
+  ./k8s-prep cp ./local.conf /etc/foo.conf -g k8s_master -b
+        分发：控制机的 ./local.conf 覆盖到节点 /etc/foo.conf
+        写 /etc 这类目录要 -b（提权）；加 --backup 会先在远端留 .bak
+  ./k8s-prep cp ./local.conf /tmp/x.conf -g all -m 0644 -o root
+        可指定远端权限（-m）与属主（-o）；源路径是目录时结尾要带 /
+  ./k8s-prep cp ./conf/ /etc/app/ -g all -b
+        目录递归分发（ansible copy 的目录语义）
+  ./k8s-prep fetch /etc/containerd/config.toml -g all -b
+        收集：默认落到 reports/fetched/<run_id>/<主机名>/，与 backup/ 分开
+  ./k8s-prep fetch /var/log/messages ./reports/logs -g bj-test-node01
+        可指定本地目录；加 --flat 让所有主机的文件平铺到一层
+  三者区别：
+    cp/fetch  只传文件，不留控制机侧备份，适合临时取材料/铺小文件
+    apply     改配置的正规路径，改前自动把原样文件备份进 backup/<服务>/<主机>/<run_id>/
 EOF
 }
 
@@ -39,7 +54,7 @@ BECOME=false; I_KNOW=false; LIST_ONLY=false; VERBOSE=""
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    -g|--group|-l|--limit) k8s_target "$1" "${2:-}"; shift 2 ;;
+    -g|--group)     k8s_target "$1" "${2:-}"; shift 2 ;;
     -a|--args)      ARGS="$2"; shift 2 ;;
     -m|--module)    MODULE="$2"; shift 2 ;;
     -f|--forks)     FORKS="$2"; shift 2 ;;
@@ -48,7 +63,10 @@ while [[ $# -gt 0 ]]; do
     --list-hosts)   LIST_ONLY=true; shift ;;
     -v|-vv|-vvv|-vvvv) VERBOSE="$1"; shift ;;
     -h|--help)      usage; exit 0 ;;
-    -*)             die "未知选项：$1" ;;
+    -l|--limit)     die "-l 已取消，目标主机统一用 -g：
+    你写的  -l ${2:-TARGET}
+    改成    -g ${2:-TARGET}" ;;
+    -*)             die "未知选项：$1（-h 查看帮助）" ;;
     *)              [[ -z "$ARGS" ]] && { ARGS="$1"; shift; } || die "多余参数：$1" ;;
   esac
 done

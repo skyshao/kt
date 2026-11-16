@@ -1,7 +1,20 @@
 ---
-# 时钟与 NTP 参数的默认值；可被 group_vars/all.yml 覆盖
+# 时钟与 NTP 参数的默认值；可被 group_vars/all/vars.yml 覆盖
 time_chrony_conf: "{{ probe['ntp_conf'] | default('/etc/chrony.conf', true) }}"
+
+# 内网时间源（只有 time_ntp_mode=local 才用到）。选源顺序：
+#   ntp_server 组第一台 → k8s_master 组第一台 → 清单第一台 → 本机
+# 现场两种清单都要能用：显式建了 ntp_server 组的，和根本没这个组、只有主节点的。
+time_ntp_server_host: >-
+  {{ ((groups['ntp_server'] | default([]))
+      + (groups['k8s_master'] | default([]))
+      + (groups['all'] | default([]))
+      + [inventory_hostname]) | first }}
+
+# 取地址必须用下标写法 hostvars[h]['ansible_host']。
+# 属性写法 hostvars[h].ansible_host 在变量不存在时抛的是 AttributeError，
+# default() 接不住，现场表现就是整台机器报：
+#   'ansible.vars.hostvars.HostVarsVars object' has no attribute 'ansible_host'
+# 兜底用主机名本身，不要用 127.0.0.1——那会让每台节点都同步自己，时钟永远纠不回来。
 time_ntp_server_ip: >-
-  {{ (hostvars[(groups['ntp_server'] | default([]) | first)].ansible_host
-      if (groups['ntp_server'] | default([]) | length) > 0
-      else (hostvars[groups['all'][0]].ansible_host | default('127.0.0.1'))) }}
+  {{ hostvars[time_ntp_server_host]['ansible_host'] | default(time_ntp_server_host, true) }}

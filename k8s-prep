@@ -60,7 +60,7 @@ usage() {
 
 通用选项:
   -i, --inventory FILE     主机清单（默认 inventory/hosts.yml）
-  -l, --limit TARGET       目标主机（默认全部主机）。-g / --group 是同一个参数的别名：
+  -g, --group TARGET       目标主机（默认全部主机）：
                              组名    k8s_master          主机名  bj-test-node01
                              通配    'bj-test-*'          全集    all
                              排除    'all:!bj-test-ix-node01'
@@ -80,8 +80,8 @@ usage() {
   -h, --help               本帮助
 
 子命令选项（与上面的通用选项互不通用，子命令必须写在最前面）:
-  exec / cp / fetch    -g|-l 目标主机   -a 命令/参数   -m 模块/权限   -b 提权   --list-hosts
-                       （-g 与 -l 是同义词，见上面的 TARGET 写法）
+  exec / cp / fetch    -g 目标主机   -a 命令/参数   -m 模块/权限   -b 提权   --list-hosts
+                       （-g 取值写法同上；文件分发/收集见 ./k8s-prep exec -h）
   vault / backup       各自的子命令，见 ./k8s-prep vault -h 、 ./k8s-prep backup -h
       完整选项：./k8s-prep exec -h    ./k8s-prep cp -h    ./k8s-prep fetch -h
 
@@ -102,7 +102,7 @@ Collections:
   ./k8s-prep init
   ./k8s-prep check                                  # 全量体检，出报告
   ./k8s-prep apply time                             # 只下发时间同步
-  ./k8s-prep check datadisk -l bj-test-cpu-master01 # 先看单台磁盘现状
+  ./k8s-prep check datadisk -g bj-test-cpu-master01 # 先看单台磁盘现状
   ./k8s-prep apply datadisk --yes-wipe              # 确认后初始化数据盘
   ./k8s-prep apply datalayout --yes                 # 容器数据落到数据盘
   ./k8s-prep exec -g all -a 'ss -lntp | head'       # 批量执行
@@ -132,18 +132,24 @@ POSARGS=()
 while [[ $# -gt 0 ]]; do
   case "$1" in
     -i|--inventory)  INVENTORY="$2"; shift 2 ;;
-    -l|--limit|-g|--group)
-      # 主命令与子命令共用一套语义：都是 ansible 的主机模式，两个名字等价
+    -g|--group)
+      # 选目标只有这一个参数：取值是 ansible 的主机模式
       [[ -n "${2:-}" ]] || die "$1 需要指定目标主机：组名 / 主机名 / 通配符 / all"
       if [[ -n "$LIMIT" && "$LIMIT" != "$2" ]]; then
-        die "-g 和 -l 是同一个参数（目标主机），不能给两个不同的值：
+        die "-g 给重复了，而且取值不同：
   -g ${LIMIT}
-  -l $2
+  -g $2
   想表达「某组里的一部分」，用 ansible 的主机模式一次写完：
-  -l 'k8s_master:&bj-test-cpu-master01'    交集
-  -l 'all:!bj-test-ix-node01'              排除"
+  -g 'k8s_master:&bj-test-cpu-master01'    交集
+  -g 'all:!bj-test-ix-node01'              排除"
       fi
       LIMIT="$2"; shift 2 ;;
+    -l|--limit)
+      # 老写法：-l 已并入 -g，给一句能直接照抄的迁移提示，而不是干巴巴的「未知选项」
+      die "-l 已取消，选目标统一用 -g：
+    你写的  -l ${2:-TARGET}
+    改成    -g ${2:-TARGET}
+  取值不变：组名 / 主机名 / 'bj-test-*' / all；交集写 'k8s_master:&bj-test-cpu-*'" ;;
     -f|--forks)      FORKS="$2"; shift 2 ;;
     -e|--extra-vars) EXTRA_VARS+=("$2"); shift 2 ;;
     -t|--tags)       TAGS_EXTRA="$2"; shift 2 ;;

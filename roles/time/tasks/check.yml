@@ -66,6 +66,20 @@
                      ~ ('' if (probe['ntp_conf_servers'] | default('') | length) > 0 else '  ← 未配置上游，离线环境应指向内网 NTP')
          }] }}
 
+- name: "判定 | 内网时间源（仅 time_ntp_mode=local）"
+  # 只有 local 模式才关心选中的是哪台；顺带把「清单里没有 ntp_server 组」这件事说出来，
+  # 否则现场只会看到配置里冒出个主节点 IP，不知道为什么。
+  ansible.builtin.set_fact:
+    _cf: >-
+      {{ _cf + [{
+           'level': ('ok' if (groups['ntp_server'] | default([]) | length) > 0 else 'warn'),
+           'item': '内网时间源',
+           'detail': (time_ntp_server_host ~ '（' ~ time_ntp_server_ip ~ '）')
+                     ~ ('' if (groups['ntp_server'] | default([]) | length) > 0
+                        else '  ← 清单里没有 ntp_server 组，已退回主节点；要指定就在清单里建 ntp_server 组')
+         }] }}
+  when: (time_ntp_mode | default('external')) == 'local'
+
 - name: 记录 time 结论
   ansible.builtin.include_tasks: "{{ playbook_dir }}/lib/tasks/finding.yml"
   vars:

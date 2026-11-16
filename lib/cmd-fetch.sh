@@ -12,7 +12,7 @@ usage() {
   cat <<'EOF'
 用法: ./k8s-prep fetch <远端路径> [本地目录] [选项]
 
-  -g, --group TARGET   目标主机（默认 all）。-l / --limit 是同一个参数的别名：
+  -g, --group TARGET   目标主机（默认 all）：
                          k8s_master / bj-test-node01 / 'bj-test-*' / all
                          'all:!bj-test-ix-node01' / 'k8s_master:&bj-test-cpu-*'
   -b, --become         提权（读 root 专属文件时需要）
@@ -33,13 +33,16 @@ BECOME=false; FLAT=false; LIST_ONLY=false
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    -g|--group|-l|--limit) k8s_target "$1" "${2:-}"; shift 2 ;;
+    -g|--group)     k8s_target "$1" "${2:-}"; shift 2 ;;
     -f|--forks)     FORKS="$2"; shift 2 ;;
     -b|--become)    BECOME=true; shift ;;
     --flat)         FLAT=true; shift ;;
     --list-hosts)   LIST_ONLY=true; shift ;;
     -h|--help)      usage; exit 0 ;;
-    -*)             die "未知选项：$1" ;;
+    -l|--limit)     die "-l 已取消，目标主机统一用 -g：
+    你写的  -l ${2:-TARGET}
+    改成    -g ${2:-TARGET}" ;;
+    -*)             die "未知选项：$1（-h 查看帮助）" ;;
     *)
       if   [[ -z "$SRC"  ]]; then SRC="$1"
       elif [[ -z "$DEST" ]]; then DEST="$1"

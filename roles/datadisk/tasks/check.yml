@@ -196,7 +196,7 @@
     msg:
       - "⚠ {{ inventory_hostname }}：{{ disk_plan.device }} 将被初始化并挂载到 {{ disk_plan.mount }}"
       - "  磁盘上现有内容：fs={{ probe['dev_fstype'] | default('无') }} 分区={{ probe['dev_parts'] | default('0') }} UUID={{ probe['dev_uuid'] | default('无') }}"
-      - "  执行：./k8s-prep apply datadisk --yes-wipe -l {{ inventory_hostname }}"
+      - "  执行：./k8s-prep apply datadisk --yes-wipe -g {{ inventory_hostname }}"
   when: disk_plan.action == 'format'
 
 - name: 输出 fail 级结论
