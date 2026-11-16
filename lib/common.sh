@@ -51,13 +51,48 @@ require_ansible() {
 # 这个错看起来像 ansible 的 bug，实际是版本组合问题，得提前告诉人怎么修。
 _ver_ge() { [[ "$(printf '%s\n%s\n' "$2" "$1" | sort -V | tail -n 1)" == "$1" ]]; }
 
+K8SPREP_ANSIBLE_PY=""
+
+# 找到「能 import ansible 的那个 python」。
+# 为什么不能直接用 python3：现场常见 pipx 安装、pip --user 装到别的版本、
+# /usr/local/bin/python3 抢在 /usr/bin/python3 前面——此时 python3 里 import ansible
+# 会失败，但 ansible-playbook 本身跑得好好的（它有正确的 shebang）。
+ansible_python() {
+  if [[ -n "${K8SPREP_ANSIBLE_PY}" ]]; then
+    printf '%s' "${K8SPREP_ANSIBLE_PY}"
+    return 0
+  fi
+  local exe shebang interp c
+  exe="$(command -v ansible-playbook 2>/dev/null || true)"
+  if [[ -n "${exe}" ]]; then
+    shebang="$(head -n 1 "${exe}" 2>/dev/null | tr -d '\r')"
+    if [[ "${shebang}" == '#!'* ]]; then
+      interp="${shebang#\#!}"
+      case "${interp}" in
+        *"/env "*) interp="${interp##*/env }" ;;
+      esac
+      interp="${interp%% *}"
+      for c in "${interp}" python3 python; do
+        [[ -n "${c}" ]] || continue
+        command -v "${c}" >/dev/null 2>&1 || continue
+        if "${c}" -c 'import ansible' >/dev/null 2>&1; then
+          K8SPREP_ANSIBLE_PY="${c}"
+          printf '%s' "${c}"
+          return 0
+        fi
+      done
+    fi
+  fi
+  return 1
+}
+
 ansible_core_version() {
   ansible-playbook --version 2>/dev/null \
     | sed -n 's/.*\[core \([0-9][0-9.]*\)\].*/\1/p' | head -n 1
 }
 
 resolvelib_version() {
-  python3 - <<'PY' 2>/dev/null
+  "$(ansible_python || echo python3)" - <<'PY' 2>/dev/null
 try:
     import importlib.metadata as md
     print(md.version("resolvelib"))
@@ -116,7 +151,9 @@ K8SPREP_MISSING_MODULES=""
 # 用 ansible 自己的 PluginLoader 判定，跟 playbook 解析走同一套查找逻辑。
 # 不用 ansible-doc 的退出码：它对「模块不存在」也返回 0，只会打一行 WARNING。
 collection_modules_status() {
-  python3 - "$@" <<'PY' 2>/dev/null
+  local py
+  py="$(ansible_python)" || return 2
+  "${py}" - "$@" <<'PY' 2>/dev/null
 import sys
 try:
     # 必须显式初始化插件加载器，否则 collection 不会被挂到查找路径上
@@ -151,14 +188,27 @@ collection_modules_for() {
 # 返回 0=齐全  1=有缺失（清单写入 K8SPREP_MISSING_MODULES）  2=无法判定
 # 不带参数时检查全部；带参数时按这些模块（role 名）收窄。
 check_collection_modules() {
-  local status want
+  local want status rc=0 _m _ns installed
   if (($#)); then want="$(collection_modules_for "$@")"; else want="${K8SPREP_APPLY_MODULES}"; fi
-  if [[ -z "${want}" ]]; then
-    K8SPREP_MISSING_MODULES=""
-    return 0
+  K8SPREP_MISSING_MODULES=""
+  [[ -n "${want}" ]] || return 0
+
+  status="$(collection_modules_status ${want})" || rc=$?
+  if ((rc == 0)); then
+    K8SPREP_MISSING_MODULES="$(printf '%s\n' "$status" | awk -F'\t' '$2 != "1"{print $1}' | paste -sd' ' -)"
+    [[ -z "${K8SPREP_MISSING_MODULES}" ]]
+    return
   fi
-  status="$(collection_modules_status ${want})" || return 2
-  K8SPREP_MISSING_MODULES="$(printf '%s\n' "$status" | awk -F'\t' '$2 != "1"{print $1}' | paste -sd' ' -)"
+
+  # 拿不到 ansible 的 python（比如装成了包装脚本/虚拟环境）：退化成「collection 是否存在」，
+  # 粒度粗一点但不会再静默跳过。
+  installed="$(ansible-galaxy collection list 2>/dev/null | awk 'NF{print $1}')"
+  [[ -n "${installed}" ]] || return 2
+  for _m in ${want}; do
+    _ns="${_m%.*}"
+    grep -qxF "${_ns}" <<< "${installed}" || \
+      K8SPREP_MISSING_MODULES="${K8SPREP_MISSING_MODULES}${K8SPREP_MISSING_MODULES:+ }${_m}"
+  done
   [[ -z "${K8SPREP_MISSING_MODULES}" ]]
 }
 

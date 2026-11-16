@@ -42,6 +42,12 @@ if command -v ansible-playbook >/dev/null 2>&1; then
   _res="$(resolvelib_version)"
   ok "ansible-playbook：$(command -v ansible-playbook)"
   note "ansible-core ${_core:-未知}    resolvelib ${_res:-未安装}"
+  if _apy="$(ansible_python)"; then
+    note "ansible 使用的解释器：${_apy}"
+  else
+    wt "找不到能 import ansible 的 python —— 集合检查会退化成按 collection 名判断"
+    note "常见于 pipx / pip --user 装到别的版本，不影响 ansible-playbook 运行"
+  fi
   if [[ -n "${_core}" && -n "${_res}" ]] \
      && _ver_ge "${_res}" 1.1 && ! _ver_ge "${_core}" 2.18; then
     wt "ansible-core < 2.18 配 resolvelib >= 1.1：ansible-galaxy 会报 find_matches() 错误"
@@ -133,6 +139,22 @@ for _d in logs reports backup; do
   fi
 done
 
+# ---------------------------------------------------------------- 剧本引用方式
+printf '\n%s[补充] 剧本引用方式%s\n' "$C_BLU" "$C_OFF"
+_stale=""
+for _f in "${K8SPREP_ROOT}"/roles/*/tasks/main.yml; do
+  [[ -f "${_f}" ]] || continue
+  if grep -qE '^- import_tasks: apply\.yml' "${_f}"; then
+    _stale="${_stale} ${_f#${K8SPREP_ROOT}/}"
+  fi
+done
+if [[ -n "${_stale}" ]]; then
+  ng "仍是旧版静态引用（check 会连 apply.yml 一起解析）：${_stale}"
+  note "修：git reset --hard origin/main  然后重跑 ./k8s-prep doctor"
+else
+  ok "role 用 include_tasks 动态引入 → check 不受 collection 影响"
+fi
+
 # ---------------------------------------------------------------- 结论
 printf '\n'
 if ((BAD == 0)); then
@@ -141,8 +163,11 @@ if ((BAD == 0)); then
   note "        ./k8s-prep check           # 全量体检并生成报告"
 else
   warn "发现 ${BAD} 项阻塞，按上面的提示修完再继续"
-  [[ -z "${MISS_COLL}" ]] || \
+  if [[ -n "${_stale}" ]]; then
+    note "先更新剧本再跑 check：git reset --hard origin/main"
+  elif [[ -n "${MISS_COLL}" ]]; then
     note "只跑 check 的话可以先跳过 collection 问题：./k8s-prep check"
+  fi
 fi
 
 exit $((BAD > 0 ? 1 : 0))

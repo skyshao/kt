@@ -255,6 +255,21 @@ case "$CMD_" in
     ;;
 esac
 
+# 工作区版本自检：新版 role 用 include_tasks 动态引入 apply.yml，旧版是 import_tasks
+# （静态引入会把 apply 才用的模块拉进 check 的解析路径）。混着用最容易出现
+# 「check 报 couldn't resolve module/action」这种看不懂的现象，这里先点出来。
+_stale_roles=""
+for _f in roles/*/tasks/main.yml; do
+  [[ -f "${_f}" ]] || continue
+  if grep -qE '^- import_tasks: apply\.yml' "${_f}"; then
+    _stale_roles="${_stale_roles} ${_f}"
+  fi
+done
+if [[ -n "${_stale_roles}" ]]; then
+  warn "工作区是旧版剧本引用方式（import_tasks 静态引入 apply.yml）：${_stale_roles}"
+  dim "  这会让 check 也去解析 apply 才用的 collection 模块。更新：git reset --hard origin/main"
+fi
+
 # apply 才需要 collection 模块（check 全用 builtin + shell 探针），
 # 所以两者对「collection 缺失」的处理刻意不同：check 放行并提示，apply 直接拦住。
 # 且按所选模块收窄：apply hosts / runtime / dns 不进这个判断。
@@ -270,12 +285,16 @@ if ((_cc_rc == 1)); then
     dim "  本次 apply 的模块（${TAGS}）需要：$(collection_modules_for "${_mods[@]}")"
     printf '\n'
     die "apply 需要的 collection 模块未就绪，按上面的方式装好再执行（先看 ./k8s-prep doctor）"
+  elif [[ -n "${_stale_roles}" ]]; then
+    die "工作区是旧版（import_tasks 静态引入 apply.yml）且缺 collection —— 这种情况 check 必然失败。
+  先更新到最新版：git reset --hard origin/main
+  再看环境：      ./k8s-prep doctor"
   else
     warn "缺少 collection 模块：${K8SPREP_MISSING_MODULES}"
     dim "  仅影响 apply；check 不依赖它们，继续执行"
   fi
 elif ((_cc_rc == 2)); then
-  dim "无法判定 collection 状态（python3 里 import ansible 失败），跳过预检"
+  dim "无法判定 collection 状态（找不到能 import ansible 的 python，且 collection list 为空），跳过预检"
 fi
 
 # 高危模块必须显式确认，避免一条命令把数据盘抹了
