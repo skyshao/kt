@@ -17,6 +17,27 @@
 # 动态引入只在任务真被执行时才加载，配合 --tags 就能做到「选哪个模块只解析哪个模块」。
 # ============================================================================
 
+# 与 site.yml 同样先做一次参数装载检查（本地动作，不建连）。
+# 没有这段时，参数文件缺失的表现是每台机器各报一遍
+# "'vault_default_password' is undefined"，看不出是布局问题。
+- name: "预检 | 参数装载"
+  hosts: all
+  gather_facts: false
+  tags: [always]
+  tasks:
+    - name: "预检 | group_vars/all/vars.yml 是否已加载"
+      ansible.builtin.assert:
+        that:
+          - prep_cred is defined
+          - prep_default_user is defined
+          - ansible_user is defined
+        fail_msg: >-
+          group_vars/all/vars.yml 没有被加载，Ansible 拿不到登录账号与提权口令。
+          这就是 "'vault_default_password' is undefined" 的真正原因，与节点账号无关。
+          修法：git fetch origin && git reset --hard origin/main   （会自动迁移到 group_vars/all/）
+          排查：./k8s-prep doctor
+        quiet: true
+
 - name: "配置 | 主机名与节点解析"
   hosts: all
   gather_facts: false

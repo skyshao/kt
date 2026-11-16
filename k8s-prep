@@ -142,6 +142,8 @@ fi
 # ---------------------------------------------------------------- 布局自愈
 # v1.0.x 把台账放在 group_vars/all_vault.yml，而 Ansible 只加载 group_vars/<组名>.yml，
 # all_vault 不是组名 —— 那个文件从来没被读过。升级后统一搬到 group_vars/all/。
+# doctor 自己会打印更详细的版本块，这里不重复
+[[ "$CMD_" == "doctor" ]] || k8s_prep_banner
 migrate_layout
 
 # ---------------------------------------------------------------- doctor
@@ -207,6 +209,7 @@ esac
 
 # ---------------------------------------------------------------- Vault 参数
 require_inventory
+require_groupvars
 require_vault
 ensure_vault_password
 mapfile -t VAULT_ARGS < <(vault_args)

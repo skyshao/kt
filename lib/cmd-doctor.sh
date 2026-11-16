@@ -23,6 +23,40 @@ note() { printf '    %s%s%s\n' "$C_DIM" "$*" "$C_OFF"; }
 step "k8s-prep 环境自检"
 dim "工程目录：${K8SPREP_ROOT}"
 
+# ---------------------------------------------------------------- 0. 跑的是哪份代码
+# 现场最常见的误判：控制机工作区停在旧提交，报的是早已修掉的错误，两边对着不同代码讨论。
+printf '\n%s版本与工作区%s\n' "$C_BLU" "$C_OFF"
+_rev="$(k8s_prep_rev)"
+ok "k8s-prep v${K8SPREP_VERSION} (rev ${_rev})"
+_branch="$(git -C "${K8SPREP_ROOT}" rev-parse --abbrev-ref HEAD 2>/dev/null || echo '-')"
+_origin="$(git -C "${K8SPREP_ROOT}" rev-parse --short origin/main 2>/dev/null || echo '-')"
+note "分支 ${_branch}    origin/main ${_origin}"
+if [[ "${_rev}" == *dirty ]]; then
+  wt "工作区有未提交改动 —— 报错可能来自改了一半的代码"
+  note "git -C ${K8SPREP_ROOT} status --porcelain"
+fi
+if [[ "${_origin}" != "-" && "${_rev%%+*}" != "${_origin}" ]]; then
+  _behind="$(git -C "${K8SPREP_ROOT}" rev-list --count "HEAD..origin/main" 2>/dev/null || echo 0)"
+  _ahead="$(git -C "${K8SPREP_ROOT}" rev-list --count "origin/main..HEAD" 2>/dev/null || echo 0)"
+  if [[ "${_behind:-0}" != "0" ]]; then
+    wt "落后 origin/main ${_behind} 个提交 —— 先更新再排查"
+    note "git fetch origin && git reset --hard origin/main   （不要 git clean，会删掉未入库的台账和清单）"
+  fi
+  if [[ "${_ahead:-0}" != "0" ]]; then
+    wt "本地比 origin/main 多 ${_ahead} 个提交（尚未推送，别人拉不到）"
+  fi
+fi
+if [[ -f "${K8SPREP_ROOT}/group_vars/all.yml" ]]; then
+  wt "存在旧布局 group_vars/all.yml —— 会被 group_vars/all/ 目录覆盖，不生效"
+  note "新版首次执行会自动改名为 all.yml.bak，或手工 mv"
+fi
+if [[ -f "${K8SPREP_GROUPVARS}/vars.yml" ]]; then
+  ok "参数文件：group_vars/all/vars.yml"
+else
+  ng "缺 group_vars/all/vars.yml —— 所有机器都会报 'vault_default_password' is undefined"
+  note "执行 ./k8s-prep init，或从旧布局升级（git fetch && git reset --hard origin/main 会自动迁移）"
+fi
+
 # ---------------------------------------------------------------- 1. 基础工具
 printf '\n%s[1/5] 基础工具%s\n' "$C_BLU" "$C_OFF"
 if command -v python3 >/dev/null 2>&1; then

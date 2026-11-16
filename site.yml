@@ -11,6 +11,29 @@
 # ansible.posix / community.general 时，体检也一定能跑完。
 # ============================================================================
 
+# 第一个 play 只做参数装载检查，不建连。
+# 为什么需要：group_vars/all/vars.yml 没被加载时，Ansible 会在每台机器上各报一遍
+# "The field 'password' has an invalid value ... 'vault_default_password' is undefined"，
+# 十三台就是十三行同样的字，看不出根因；而 assert 是本地动作，不需要连接就能给出人话。
+- name: "预检 | 参数装载"
+  hosts: all
+  gather_facts: false
+  tags: [always]
+  tasks:
+    - name: "预检 | group_vars/all/vars.yml 是否已加载"
+      ansible.builtin.assert:
+        that:
+          - prep_cred is defined
+          - prep_default_user is defined
+          - ansible_user is defined
+        fail_msg: >-
+          group_vars/all/vars.yml 没有被加载，Ansible 拿不到登录账号与提权口令。
+          这就是 "'vault_default_password' is undefined" 的真正原因，与节点账号无关。
+          多半是工作区还停在旧布局（group_vars/all.yml），或从未执行过 ./k8s-prep init。
+          修法：git fetch origin && git reset --hard origin/main   （会自动迁移到 group_vars/all/）
+          排查：./k8s-prep doctor
+        quiet: true
+
 - name: "模块 | 节点连通与登录台账"
   hosts: all
   gather_facts: false

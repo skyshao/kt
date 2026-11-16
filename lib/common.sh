@@ -9,6 +9,25 @@
 K8SPREP_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 export K8SPREP_ROOT
 
+# 版本与提交号：现场排查第一件事是确认「跑的是哪份代码」。
+# 之前踩过：控制机上的工作区停在旧提交，报的是早已修掉的错误，双方对着不同代码讨论。
+K8SPREP_VERSION="1.2.0"
+K8SPREP_REV=""
+k8s_prep_rev() {
+  if [[ -z "${K8SPREP_REV}" ]]; then
+    K8SPREP_REV="$(git -C "${K8SPREP_ROOT}" rev-parse --short HEAD 2>/dev/null || true)"
+    [[ -n "${K8SPREP_REV}" ]] || K8SPREP_REV="no-git"
+    if [[ -n "$(git -C "${K8SPREP_ROOT}" status --porcelain 2>/dev/null | head -n 1)" ]]; then
+      K8SPREP_REV="${K8SPREP_REV}+dirty"
+    fi
+  fi
+  printf '%s' "${K8SPREP_REV}"
+}
+
+k8s_prep_banner() {
+  dim "k8s-prep v${K8SPREP_VERSION} (rev $(k8s_prep_rev))"
+}
+
 K8SPREP_INVENTORY="${K8SPREP_INVENTORY:-${K8SPREP_ROOT}/inventory/hosts.yml}"
 # 加密台账放在 group_vars/all/ 目录里，与 all.yml 合并加载。
 # 不能叫 group_vars/all_vault.yml：Ansible 只按「组名」匹配 group_vars/<组名>.yml，
@@ -296,6 +315,22 @@ require_vault() {
   head -n 1 "${K8SPREP_VAULT_FILE}" | grep -q '^\$ANSIBLE_VAULT' || die \
     "登录台账 ${K8SPREP_VAULT_FILE} 是明文！先执行：./k8s-prep vault encrypt"
   chmod 700 "${K8SPREP_VAULT_CLIENT}" 2>/dev/null || true
+}
+
+# 参数文件不在，Ansible 会在每台机器上报 "The field 'password' has an invalid value ...
+# 'vault_default_password' is undefined" —— 一句话十三遍，看不出根因。
+# 这在「工作区还是旧布局 / 刚 clone 没 init」时必现，所以在跑 playbook 之前就拦下来。
+require_groupvars() {
+  [[ -f "${K8SPREP_GROUPVARS}/vars.yml" ]] || die \
+    "缺少参数文件：${K8SPREP_GROUPVARS}/vars.yml
+  这个文件定义 ansible_user / ansible_password 等全部连接参数，缺了它每台机器都会报
+  \"'vault_default_password' is undefined\"。
+
+  两种可能：
+    1) 从未初始化：./k8s-prep init
+    2) 工作区还是旧布局（group_vars/all.yml）：git fetch origin && git reset --hard origin/main
+       本工具会自动把 group_vars/all.yml 迁移到 group_vars/all/vars.yml
+  排查：./k8s-prep doctor"
 }
 
 # ---------------------------------------------------------------- Vault 口令
