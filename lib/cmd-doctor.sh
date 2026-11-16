@@ -192,6 +192,14 @@ if [[ -f "${K8SPREP_VAULT_FILE}" ]]; then
     *) wt "台账内容无法判定：${K8SPREP_LEDGER_MSG}"
        note "口令对不对、ansible-vault 在不在：./k8s-prep vault check" ;;
   esac
+  if ((_led_rc != 0)); then
+    # 「我明明填了」这类困惑只能靠把解出来的实际内容摆出来解决
+    if _led_c="$(ledger_view 2>/dev/null)"; then
+      note "解出来的实际内容（口令只显示长度）："
+      ledger_mask_dump "${_led_c}"
+      note "填在别的文件、没保存、改的是 .example 模板，都能从上面看出来"
+    fi
+  fi
 else
   ng "台账不存在：${K8SPREP_VAULT_FILE}"
   note "执行 ./k8s-prep vault init 生成，再 ./k8s-prep vault edit 填现场凭据"

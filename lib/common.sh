@@ -11,7 +11,7 @@ export K8SPREP_ROOT
 
 # 版本与提交号：现场排查第一件事是确认「跑的是哪份代码」。
 # 之前踩过：控制机上的工作区停在旧提交，报的是早已修掉的错误，双方对着不同代码讨论。
-K8SPREP_VERSION="1.2.0"
+K8SPREP_VERSION="1.2.1"
 K8SPREP_REV=""
 k8s_prep_rev() {
   if [[ -z "${K8SPREP_REV}" ]]; then
@@ -444,6 +444,54 @@ ledger_view() {
   ansible-vault view "${va[@]}" "${K8SPREP_VAULT_FILE}" 2>/dev/null
 }
 
+# 只保留「生效行」：去掉整行注释，再去掉行尾注释（要求 # 前面有空白，
+# 这样口令里的 # 不会被误当注释截断）。判断占位值、判断字段有没有值都用它。
+ledger_active() {
+  grep -vE '^[[:space:]]*#' <<<"$1" 2>/dev/null | sed -E 's/[[:space:]]+#.*$//' || true
+}
+
+# 把台账逐字段打印出来，口令类只显示长度。
+# 用途：现场最常见的困惑是「我明明填了，为什么还说没填」——把解出来的实际内容摆出来，
+# 是不是填在了另一个文件、是不是没保存、是不是改的是 .example 模板，一眼就能看出。
+ledger_mask_dump() {
+  local content="$1" line key val indent shown raw
+  while IFS= read -r line; do
+    [[ "${line}" =~ ^[[:space:]]*$ ]] && continue
+    [[ "${line}" =~ ^[[:space:]]*# ]] && continue
+    [[ "${line}" =~ ^---[[:space:]]*$ ]] && continue
+    line="$(sed -E 's/[[:space:]]+#.*$//' <<<"${line}")"
+    # 键名允许 - 和 . ：主机名（bj-test-node01）不能因为带连字符就被跳过，
+    # 否则按主机覆盖的段落会只剩子项、丢掉主机名。
+    [[ "${line}" =~ ^([[:space:]]*)([A-Za-z_][A-Za-z0-9_.-]*):[[:space:]]*(.*)$ ]] || continue
+    indent="${BASH_REMATCH[1]}"
+    key="${BASH_REMATCH[2]}"
+    val="${BASH_REMATCH[3]}"
+    val="${val%"${val##*[![:space:]]}"}"
+    if [[ -z "${val}" ]]; then
+      printf '    %s%s:\n' "${indent}" "${key}"
+      continue
+    fi
+    case "${val}" in
+      '""'|"''"|'{}'|'[]'|'~'|'null'|'Null'|'NULL') shown='（空）' ;;
+      *)
+        if [[ "${key}" =~ (password|passwd|secret|token) ]]; then
+          raw="${val%\"}"; raw="${raw#\"}"; raw="${raw%\'}"; raw="${raw#\'}"
+          if grep -q 'CHANGE_ME' <<<"${raw}"; then
+            shown='（还是模板占位值 CHANGE_ME）'
+          else
+            shown="******（${#raw} 字符）"
+          fi
+        elif grep -q 'CHANGE_ME' <<<"${val}"; then
+          shown='（还是模板占位值 CHANGE_ME）'
+        else
+          shown="${val}"
+        fi
+        ;;
+    esac
+    printf '    %s%s: %s\n' "${indent}" "${key}" "${shown}"
+  done <<<"${content}"
+}
+
 # 0=有凭据  1=台账里没有任何可用凭据  2=无法判定（解密失败/工具缺失）  3=缺 become 口令
 ledger_preflight() {
   K8SPREP_LEDGER_MSG=""
@@ -473,9 +521,15 @@ ledger_preflight() {
   if grep -qE "(^|[[:space:]{,])(vault_default_key_file|key_file):${_v}" <<<"${norm}"; then has_key=1; fi
   if grep -qE "(^|[[:space:]{,])(vault_default_become_password|become_password):${_v}" <<<"${norm}"; then has_become=1; fi
 
-  # 还是模板占位值：登录必然失败，而且报错只会是 Permission denied，很难联想到台账没改
-  if grep -q 'CHANGE_ME' <<<"${content}"; then
-    K8SPREP_LEDGER_MSG="台账里仍是模板占位值 CHANGE_ME（还没填现场真实凭据）"
+  # 还是模板占位值：登录必然失败，而且报错只会是 Permission denied，很难联想到台账没改。
+  # 只看生效行 —— 模板头部的说明文字里本来就有「CHANGE_ME」这个词（"是不是还是 CHANGE_ME"），
+  # 早期版本直接 grep 全文，导致「已经填好真实口令」的台账照样被判成没填，人只能反复重填。
+  local active hits
+  active="$(ledger_active "${content}")"
+  if hits="$(grep -E 'CHANGE_ME' <<<"${active}")"; then
+    hits="$(sed -E 's/CHANGE_ME[^"]*/<占位值>/g; s/^[[:space:]]*/  /' <<<"${hits}")"
+    K8SPREP_LEDGER_MSG="台账里这些字段还是模板占位值 CHANGE_ME：
+${hits}"
     return 1
   fi
 

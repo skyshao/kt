@@ -31,7 +31,7 @@ usage() {
   exec                 批量执行命令（检查、改状态、跑脚本）
   cp                   批量分发文件到节点
   fetch                批量从节点收集文件
-  vault <子命令>       登录台账：init / edit / view / names / check / rekey / encrypt / decrypt
+  vault <子命令>       登录台账：init / edit / view / status / names / check / rekey / encrypt / decrypt
   backup <子命令>      备份管理：list / show / restore
   ping                 连通性与凭据快速验证
   syntax               仅做 playbook 语法校验
@@ -244,7 +244,10 @@ if ((_led_rc == 1)); then
   ${K8SPREP_LEDGER_MSG}
   文件：${K8SPREP_VAULT_FILE}
 
-  按现场账号填写：./k8s-prep vault edit
+  先看清楚解出来的到底是什么：./k8s-prep vault status
+  （逐字段打印，口令只显示长度。填在别的文件、没保存、改的是 .example 模板，
+    都能在这里一眼看出来）
+  要改：./k8s-prep vault edit
   模板（含三档优先级示例）：group_vars/all/vault.yml.example
 
   至少要有一种：

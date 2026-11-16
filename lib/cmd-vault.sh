@@ -8,6 +8,9 @@ set -Eeuo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 source ./lib/common.sh
 
+# 与 doctor 一致的标记符号，本文件单独用，不依赖 cmd-doctor.sh
+ng() { printf '  %s✗%s %s\n' "$C_RED" "$C_OFF" "$*"; }
+
 VAULT_FILE="$K8SPREP_VAULT_FILE"
 EXAMPLE="$K8SPREP_VAULT_EXAMPLE"
 
@@ -18,6 +21,7 @@ usage() {
   init       由模板生成 group_vars/all/vault.yml 并加密（首次执行）
   edit       编辑台账（填入/修改现场账号口令）
   view       查看明文（注意终端留痕，看完清屏）
+  status     打印台账里实际生效的字段（口令只显示长度）—— 排查「明明填了却说没填」
   names      只列出变量名，不显示取值
   check      校验文件已加密且口令可用
   rekey      更换 Vault 口令
@@ -81,6 +85,49 @@ case "$SUB" in
     [[ -f "$VAULT_FILE" ]] || die "缺少 $VAULT_FILE"
     ansible-vault view "${VAULT_ARGS[@]}" "$VAULT_FILE" \
       | grep -E '^[a-zA-Z_][a-zA-Z0-9_]*:' | cut -d: -f1
+    ;;
+
+  status)
+    [[ -f "$VAULT_FILE" ]] || die "缺少 $VAULT_FILE，请先执行 ./k8s-prep vault init"
+    step "台账状态"
+    dim "  文件：$VAULT_FILE"
+    if head -n 1 "$VAULT_FILE" | grep -q '^\$ANSIBLE_VAULT'; then
+      dim "  加密：是（\$ANSIBLE_VAULT）"
+    else
+      warn "  加密：否 —— 这是明文文件，里面是真实口令，改完请执行 ./k8s-prep vault encrypt"
+    fi
+    dim "  最后修改：$(date -r "$VAULT_FILE" '+%Y-%m-%d %H:%M:%S' 2>/dev/null || echo 未知)"
+    # 旧布局残留：Ansible 不会读它，但人会误以为改的是它
+    if [[ -f "${K8SPREP_ROOT}/group_vars/all_vault.yml" ]]; then
+      warn "  另有旧台账 group_vars/all_vault.yml（Ansible 不加载它，改了也不生效）"
+    fi
+    if [[ -f "${EXAMPLE}" ]] && [[ "${EXAMPLE}" -nt "$VAULT_FILE" ]]; then
+      warn "  group_vars/all/vault.yml.example 比台账还新 —— 确认没有把口令填进模板文件"
+    fi
+
+    ensure_vault_password
+    mapfile -t VAULT_ARGS < <(vault_args)
+    if ! _content="$(ansible-vault view "${VAULT_ARGS[@]}" "$VAULT_FILE" 2>&1)"; then
+      printf '\n'
+      ng "解密失败：$(head -n 2 <<<"$_content" | tr '\n' ' ')"
+      dim "  口令不对请看：./.vault_pass / K8SPREP_VAULT_PASSWORD / K8SPREP_VAULT_PASS_FILE"
+      exit 3
+    fi
+
+    printf '\n  实际生效字段（口令只显示长度，注释不计）：\n'
+    ledger_mask_dump "${_content}"
+
+    printf '\n'
+    _rc=0
+    ledger_preflight || _rc=$?
+    case "${_rc}" in
+      0) info "判定：${K8SPREP_LEDGER_MSG} —— 可以直接 ./k8s-prep check" ;;
+      3) warn "判定：${K8SPREP_LEDGER_MSG}"
+         dim "  只跑 check 也能过（要 sudo 口令）；apply 前补上 vault_default_become_password" ;;
+      1) warn "判定：${K8SPREP_LEDGER_MSG}"
+         dim "  改完再执行 ./k8s-prep vault status 复查，仍不对就核对上面「实际生效字段」" ;;
+      *) warn "判定：${K8SPREP_LEDGER_MSG}" ;;
+    esac
     ;;
 
   check)
