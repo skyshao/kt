@@ -17,6 +17,21 @@ source ./lib/common.sh
 
 RAW_ARGS=("$@")
 
+# ---------------------------------------------------------------- 子命令前置分发
+# exec / cp / fetch / vault / backup 各自有一套选项（-g / -a / -m / -b ...），
+# 与主命令的通用选项（-l / -f / -e / -t / -v）同名不同义，必须原样转交给子脚本，
+# 不能进主命令的通用解析。否则 `./k8s-prep exec -a 'ss -lntp'` 会在解析阶段
+# 直接被判成「未知选项 -a」，用户只能看到一句与真实原因无关的报错。
+if [[ -n "${1:-}" ]]; then
+  case "$1" in
+    exec|cp|fetch|vault|backup)
+      _sub="$1"
+      shift
+      exec bash "${K8SPREP_ROOT}/lib/cmd-${_sub}.sh" "$@"
+      ;;
+  esac
+fi
+
 usage() {
   cat <<'EOF'
 用法: ./k8s-prep <命令> [选项]
@@ -59,6 +74,11 @@ usage() {
       --strict             检查结果为 NO-GO 时直接失败（交接前用）
   -v|-vv|-vvv              详细输出
   -h, --help               本帮助
+
+子命令选项（与上面的通用选项互不通用，子命令必须写在最前面）:
+  exec / cp / fetch    -g 目标组   -a 命令/参数   -m 模块/权限   -b 提权   --list-hosts
+  vault / backup       各自的子命令，见 ./k8s-prep vault -h 、 ./k8s-prep backup -h
+      完整选项：./k8s-prep exec -h    ./k8s-prep cp -h    ./k8s-prep fetch -h
 
 Vault 口令（三选一，明文不落盘）:
   1) 不设置 -> 交互询问一次，只存进程内存
@@ -121,7 +141,10 @@ while [[ $# -gt 0 ]]; do
     --force-reinit)  FORCE_REINIT=true; shift ;;
     -v|-vv|-vvv|-vvvv) VERBOSE="$1"; shift ;;
     -h|--help)       usage; exit 0 ;;
-    -*)              die "未知选项：$1（用 -h 查看帮助）" ;;
+    -*)              die "未知选项：$1（用 -h 查看帮助）
+  若这是 exec / cp / fetch 的选项（-g 目标组、-a 命令、-m 模块），
+  请把子命令写在最前面：./k8s-prep exec -a 'uptime' -g all
+  子命令完整选项：./k8s-prep exec -h" ;;
     *)
       if [[ -z "$CMD_" ]]; then CMD_="$1"; else POSARGS+=("$1"); fi
       shift ;;
@@ -218,9 +241,12 @@ require_ansible
 prepare_dirs
 
 # ---------------------------------------------------------------- 子命令转发
+# 正常情况下子命令在文件开头就已经转交了；能走到这里，说明通用选项写在了子命令
+# 前面（如 ./k8s-prep -v vault view）。此时只把非选项参数交过去，子命令自己的
+# 选项本来就解析不了（-g/-a 会先被判成未知选项），不在这里假装支持。
 case "$CMD_" in
   exec|cp|fetch|vault|backup)
-    exec bash "${K8SPREP_ROOT}/lib/cmd-${CMD_}.sh" "${RAW_ARGS[@]:1}"
+    exec bash "${K8SPREP_ROOT}/lib/cmd-${CMD_}.sh" ${POSARGS[@]+"${POSARGS[@]}"}
     ;;
 esac
 
