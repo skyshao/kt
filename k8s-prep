@@ -60,7 +60,11 @@ usage() {
 
 通用选项:
   -i, --inventory FILE     主机清单（默认 inventory/hosts.yml）
-  -l, --limit PATTERN      只对部分主机执行（组名/主机名/通配符）
+  -l, --limit TARGET       目标主机（默认全部主机）。-g / --group 是同一个参数的别名：
+                             组名    k8s_master          主机名  bj-test-node01
+                             通配    'bj-test-*'          全集    all
+                             排除    'all:!bj-test-ix-node01'
+                             交集    'k8s_master:&bj-test-cpu-*'
   -f, --forks N            并发数（默认 ansible.cfg 的 50）
   -e, --extra-vars K=V     追加变量（可重复）
   -t, --tags TAGS          追加 tag
@@ -76,7 +80,8 @@ usage() {
   -h, --help               本帮助
 
 子命令选项（与上面的通用选项互不通用，子命令必须写在最前面）:
-  exec / cp / fetch    -g 目标组   -a 命令/参数   -m 模块/权限   -b 提权   --list-hosts
+  exec / cp / fetch    -g|-l 目标主机   -a 命令/参数   -m 模块/权限   -b 提权   --list-hosts
+                       （-g 与 -l 是同义词，见上面的 TARGET 写法）
   vault / backup       各自的子命令，见 ./k8s-prep vault -h 、 ./k8s-prep backup -h
       完整选项：./k8s-prep exec -h    ./k8s-prep cp -h    ./k8s-prep fetch -h
 
@@ -127,7 +132,18 @@ POSARGS=()
 while [[ $# -gt 0 ]]; do
   case "$1" in
     -i|--inventory)  INVENTORY="$2"; shift 2 ;;
-    -l|--limit)      LIMIT="$2"; shift 2 ;;
+    -l|--limit|-g|--group)
+      # 主命令与子命令共用一套语义：都是 ansible 的主机模式，两个名字等价
+      [[ -n "${2:-}" ]] || die "$1 需要指定目标主机：组名 / 主机名 / 通配符 / all"
+      if [[ -n "$LIMIT" && "$LIMIT" != "$2" ]]; then
+        die "-g 和 -l 是同一个参数（目标主机），不能给两个不同的值：
+  -g ${LIMIT}
+  -l $2
+  想表达「某组里的一部分」，用 ansible 的主机模式一次写完：
+  -l 'k8s_master:&bj-test-cpu-master01'    交集
+  -l 'all:!bj-test-ix-node01'              排除"
+      fi
+      LIMIT="$2"; shift 2 ;;
     -f|--forks)      FORKS="$2"; shift 2 ;;
     -e|--extra-vars) EXTRA_VARS+=("$2"); shift 2 ;;
     -t|--tags)       TAGS_EXTRA="$2"; shift 2 ;;

@@ -12,8 +12,9 @@ usage() {
   cat <<'EOF'
 用法: ./k8s-prep fetch <远端路径> [本地目录] [选项]
 
-  -g, --group GROUP    目标组（默认 all）
-  -l, --limit PATTERN  限定主机
+  -g, --group TARGET   目标主机（默认 all）。-l / --limit 是同一个参数的别名：
+                         k8s_master / bj-test-node01 / 'bj-test-*' / all
+                         'all:!bj-test-ix-node01' / 'k8s_master:&bj-test-cpu-*'
   -b, --become         提权（读 root 专属文件时需要）
   -f, --forks N        并发数
       --flat           所有主机的文件平铺到一个目录（默认按主机名分子目录）
@@ -27,13 +28,12 @@ usage() {
 EOF
 }
 
-SRC=""; DEST=""; GROUP="all"; LIMIT=""; FORKS=""
+SRC=""; DEST=""; FORKS=""
 BECOME=false; FLAT=false; LIST_ONLY=false
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    -g|--group)     GROUP="$2"; shift 2 ;;
-    -l|--limit)     LIMIT="$2"; shift 2 ;;
+    -g|--group|-l|--limit) k8s_target "$1" "${2:-}"; shift 2 ;;
     -f|--forks)     FORKS="$2"; shift 2 ;;
     -b|--become)    BECOME=true; shift ;;
     --flat)         FLAT=true; shift ;;
@@ -64,8 +64,7 @@ require_vault
 ensure_vault_password
 mapfile -t VAULT_ARGS < <(vault_args)
 
-CMD=(ansible -i "$K8SPREP_INVENTORY" "$GROUP" "${VAULT_ARGS[@]}")
-[[ -n "$LIMIT" ]] && CMD+=(--limit "$LIMIT")
+CMD=(ansible -i "$K8SPREP_INVENTORY" "$K8SPREP_TARGET" "${VAULT_ARGS[@]}")
 [[ -n "$FORKS" ]] && CMD+=(--forks "$FORKS")
 $BECOME && CMD+=(--become)
 
@@ -76,7 +75,7 @@ fi
 
 CMD+=(-m fetch -a "$ARGS")
 LOG_FILE="${K8SPREP_ROOT}/logs/fetch-${K8SPREP_RUN_ID}.log"
-info "收集：${GROUP}:${SRC}  ->  ${DEST}"
+info "收集：${K8SPREP_TARGET}:${SRC}  ->  ${DEST}"
 set +e
 "${CMD[@]}" 2>&1 | tee "$LOG_FILE"
 RC=${PIPESTATUS[0]}

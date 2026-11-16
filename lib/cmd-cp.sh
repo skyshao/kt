@@ -10,8 +10,9 @@ usage() {
   cat <<'EOF'
 用法: ./k8s-prep cp <本地路径> <远端路径> [选项]
 
-  -g, --group GROUP    目标组（默认 all）
-  -l, --limit PATTERN  限定主机
+  -g, --group TARGET   目标主机（默认 all）。-l / --limit 是同一个参数的别名：
+                         k8s_master / bj-test-node01 / 'bj-test-*' / all
+                         'all:!bj-test-ix-node01' / 'k8s_master:&bj-test-cpu-*'
   -m, --mode MODE      远端权限，如 0644 / 0755
   -o, --owner USER     远端属主
   -b, --become         提权（写 /etc 等目录时需要）
@@ -25,13 +26,12 @@ usage() {
 EOF
 }
 
-SRC=""; DEST=""; GROUP="all"; LIMIT=""; MODE=""; OWNER=""; FORKS=""
+SRC=""; DEST=""; MODE=""; OWNER=""; FORKS=""
 BECOME=false; REMOTE_BACKUP=false; LIST_ONLY=false
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    -g|--group)     GROUP="$2"; shift 2 ;;
-    -l|--limit)     LIMIT="$2"; shift 2 ;;
+    -g|--group|-l|--limit) k8s_target "$1" "${2:-}"; shift 2 ;;
     -m|--mode)      MODE="$2"; shift 2 ;;
     -o|--owner)     OWNER="$2"; shift 2 ;;
     -f|--forks)     FORKS="$2"; shift 2 ;;
@@ -66,8 +66,7 @@ require_vault
 ensure_vault_password
 mapfile -t VAULT_ARGS < <(vault_args)
 
-CMD=(ansible -i "$K8SPREP_INVENTORY" "$GROUP" "${VAULT_ARGS[@]}")
-[[ -n "$LIMIT"  ]] && CMD+=(--limit "$LIMIT")
+CMD=(ansible -i "$K8SPREP_INVENTORY" "$K8SPREP_TARGET" "${VAULT_ARGS[@]}")
 [[ -n "$FORKS"  ]] && CMD+=(--forks "$FORKS")
 $BECOME && CMD+=(--become)
 
@@ -78,7 +77,7 @@ fi
 
 CMD+=(-m copy -a "$ARGS")
 LOG_FILE="${K8SPREP_ROOT}/logs/cp-${K8SPREP_RUN_ID}.log"
-info "分发：${SRC}  ->  ${GROUP}:${DEST}"
+info "分发：${SRC}  ->  ${K8SPREP_TARGET}:${DEST}"
 set +e
 "${CMD[@]}" 2>&1 | tee "$LOG_FILE"
 RC=${PIPESTATUS[0]}

@@ -35,7 +35,10 @@ less reports/prep-report-*.md  # GO / NO-GO
 ./k8s-prep check --strict
 
 # 随手用：批量执行 / 分发 / 收集
+#   选机器统一用 -g（或 -l，两者完全等价，别同时给不同值）
 ./k8s-prep exec -g all -a 'ss -lntp'
+./k8s-prep exec -l k8s_master -b -a 'ss -lntp'                 # 只主节点，-b 提权
+./k8s-prep exec -g 'all:!bj-test-ix-node01' -a 'uptime'         # 排除某台
 ./k8s-prep cp ./local.conf /etc/foo.conf -g k8s_master -b
 ./k8s-prep fetch /etc/containerd/config.toml -g all -b
 ```

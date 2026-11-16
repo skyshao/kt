@@ -11,8 +11,12 @@ usage() {
   cat <<'EOF'
 用法: ./k8s-prep exec -a "命令" [选项]        或  ./k8s-prep exec "命令"
 
-  -g, --group GROUP    目标组（默认 all），如 k8s_master / k8s_worker / 10.0.0.51
-  -l, --limit PATTERN  进一步限定主机
+  -g, --group TARGET   目标主机（默认 all）。-l / --limit 是同一个参数的别名：
+                         k8s_master                  组
+                         bj-test-node01              单机
+                         'bj-test-*'                 通配
+                         'all:!bj-test-ix-node01'    排除
+                         'k8s_master:&bj-test-cpu-*' 交集
   -a, --args ARGS      要执行的命令（shell 模块）
   -m, --module MODULE  改用其它模块：shell / command / ping / setup / systemd / service / stat
   -f, --forks N        并发数（默认 50）
@@ -23,18 +27,19 @@ usage() {
 
 示例:
   ./k8s-prep exec -g all -a 'uptime'
+  ./k8s-prep exec -l all -a 'uptime'                 # -l 与 -g 等价
   ./k8s-prep exec -g k8s_worker -a 'ss -lntp' -f 30
+  ./k8s-prep exec -g 'k8s_master:&bj-test-cpu-master01' -a 'uptime'
   ./k8s-prep exec -g all -m systemd -a 'name=chronyd state=restarted' -b
 EOF
 }
 
-GROUP="all"; LIMIT=""; MODULE="shell"; ARGS=""; FORKS=""
+MODULE="shell"; ARGS=""; FORKS=""
 BECOME=false; I_KNOW=false; LIST_ONLY=false; VERBOSE=""
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    -g|--group)     GROUP="$2"; shift 2 ;;
-    -l|--limit)     LIMIT="$2"; shift 2 ;;
+    -g|--group|-l|--limit) k8s_target "$1" "${2:-}"; shift 2 ;;
     -a|--args)      ARGS="$2"; shift 2 ;;
     -m|--module)    MODULE="$2"; shift 2 ;;
     -f|--forks)     FORKS="$2"; shift 2 ;;
@@ -64,8 +69,7 @@ require_vault
 ensure_vault_password
 mapfile -t VAULT_ARGS < <(vault_args)
 
-CMD=(ansible -i "$K8SPREP_INVENTORY" "$GROUP" "${VAULT_ARGS[@]}")
-[[ -n "$LIMIT" ]]   && CMD+=(--limit "$LIMIT")
+CMD=(ansible -i "$K8SPREP_INVENTORY" "$K8SPREP_TARGET" "${VAULT_ARGS[@]}")
 [[ -n "$FORKS" ]]   && CMD+=(--forks "$FORKS")
 [[ -n "$VERBOSE" ]] && CMD+=("$VERBOSE")
 $BECOME && CMD+=(--become)
@@ -77,7 +81,7 @@ fi
 
 CMD+=(-m "$MODULE" -a "$ARGS")
 LOG_FILE="${K8SPREP_ROOT}/logs/exec-${K8SPREP_RUN_ID}.log"
-info "目标：${GROUP}${LIMIT:+ (limit=${LIMIT})} | 模块：${MODULE}"
+info "目标：${K8SPREP_TARGET} | 模块：${MODULE}"
 dim "命令：${ARGS}"
 dim "日志：${LOG_FILE}"
 set +e
