@@ -102,6 +102,11 @@ all:
       data_disk_device: /dev/sdb
       gpu_vendor: other
 
+  # ⚠ children 里的主机名必须与上面 hosts: 里的一致（本示例是配套的）。
+  #   换成自己的机器时**两边都要改**：只改上面、漏掉这里，就会出现「组里有、但没地址」的
+  #   幽灵主机 —— hosts: all 的 play 会去连它们，netcheck 也会当探测目标，
+  #   结果每条端口规则都挂着「地址解析失败」，看着像网络全阻塞。
+  #   查有没有这种残留：./k8s-prep doctor（[3/5] 主机清单 段）
   children:
     # K8s 控制面：KubeKey 的 roleGroups.master / etcd 通常取同一批机器
     k8s_master:

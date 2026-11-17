@@ -325,7 +325,8 @@ def rule_detail(r):
     return text + suffix
 
 
-def build_findings(out_rules, elapsed, targets=None, self_name="", locals_=None, self_ip=""):
+def build_findings(out_rules, elapsed, targets=None, self_name="", locals_=None, self_ip="",
+                   bad_targets=None):
     """把探测结果编译成结论列表（level / item / detail）。
 
     判定放在这里而不是 role 的 Jinja 里，是被 ansible 的模板语义逼出来的：
@@ -335,11 +336,13 @@ def build_findings(out_rules, elapsed, targets=None, self_name="", locals_=None,
     『'>' not supported between instances of 'AnsibleUnsafeText' and 'int'』。
     判定在 Python 里做，与 ansible 版本无关，也能离线单测。
 
-    targets: [(对端主机名, 实际探测用的地址)]，只含对端，不含本机。
-    locals_: [(本机地址, 前缀, 网卡)]，用于核对清单地址与判断目标是否同网段。
+    targets:     [(对端主机名, 实际探测用的地址)]，只含对端，不含本机。
+    locals_:     [(本机地址, 前缀, 网卡)]，用于核对清单地址与判断目标是否同网段。
+    bad_targets: {主机名: 地址}，清单里有、但节点解析不了的机器（机器不存在，不是端口不通）。
     """
     findings = []
     locals_ = locals_ or []
+    bad_targets = bad_targets or {}
     local_ips = [ip for ip, _p, _i in locals_]
     gw = default_gateway()
 
@@ -363,6 +366,25 @@ def build_findings(out_rules, elapsed, targets=None, self_name="", locals_=None,
                 "③ 临时验证可加 -e netcheck_addr_source=auto，改用各机默认路由地址探测。"
                 "（若这个地址是 NAT / 浮动地址，且规则实际都可达，可忽略本条）"
                 % (self_name or "本机", self_ip, real)
+            ),
+        })
+
+    # 清单里有、但既没有地址又解析不了的机器：这是「机器不存在」，不是「端口不通」。
+    # 现场最常见的是直接 cp hosts.yml.example 后，示例里的 worker 名单没删干净 ——
+    # 这些名字会挂在 k8s_worker 组里，于是每条规则都多出十来条"地址解析失败"，
+    # 一条真问题被埋在中间看不见。
+    if bad_targets:
+        names = "、".join(sorted(bad_targets))
+        findings.append({
+            "level": "fail",
+            "item": "清单主机无法解析",
+            "detail": (
+                "清单里有 %d 台主机没有地址，本机也解析不了：%s。"
+                "它们已经**从端口探测里剔除**（不是端口不通，是机器不存在，"
+                "否则每条规则都会被它们拖成阻塞）。"
+                "修法：给这些主机补 ansible_host，或从 inventory/hosts.yml 的组里删掉 —— "
+                "直接抄 hosts.yml.example 时最容易残留这批示例机器名。"
+                % (len(bad_targets), names)
             ),
         })
 
@@ -457,6 +479,31 @@ def main():
         # 清单里的名字优先换成 ansible_host；现场直接填的 IP / VIP 原样使用
         return addr.get(name) or name
 
+    _resolve_cache = {}
+
+    def resolve_ok(host):
+        if is_ip(host):
+            return True
+        if host in _resolve_cache:
+            return _resolve_cache[host]
+        try:
+            socket.getaddrinfo(host, None, socket.AF_INET)
+            ok = True
+        except OSError:
+            ok = False
+        _resolve_cache[host] = ok
+        return ok
+
+    # 先认一遍目标：清单里没写 ansible_host、节点上又解析不了的主机，说明这台机器根本不存在
+    # （示例清单里的 worker 名单残留是最常见的来源）。这类目标直接剔出探测范围，
+    # 单独出一条结论，不再让它们在每条规则里各报一次「地址解析失败」。
+    bad_targets = {}
+    for _name, _ip in addr.items():
+        if _name == self_name:
+            continue
+        if not resolve_ok(_ip):
+            bad_targets[_name] = _ip
+
     out_rules = []
     started = time.time()
 
@@ -498,6 +545,8 @@ def main():
             ip = ip_of(name)
             if name == self_name or ip == self_ip:
                 continue  # 不同主机名指向同一台机器的，也一并跳过
+            if name in bad_targets or ip in bad_targets.values():
+                continue  # 清单里有、但解析不了的机器，见上面的 bad_targets
             if ip not in [d[1] for d in dsts]:
                 dsts.append((name, ip))
         if not dsts:
@@ -565,16 +614,17 @@ def main():
     elapsed = round(time.time() - started, 2)
     locals_ = local_ipv4()
     targets = [(name, ip) for name, ip in addr.items()
-               if name != self_name and ip != self_ip]
+               if name != self_name and ip != self_ip and name not in bad_targets]
     payload = {
         "host": self_name,
         "self_ip": self_ip,
         "local_addrs": [[ip, plen, ifc] for ip, plen, ifc in locals_],
         "elapsed": elapsed,
         "targets": targets,
+        "bad_targets": sorted(bad_targets),
         "rules": out_rules,
-        "findings": build_findings(out_rules, elapsed, targets=targets,
-                                   self_name=self_name, locals_=locals_, self_ip=self_ip),
+        "findings": build_findings(out_rules, elapsed, targets=targets, self_name=self_name,
+                                   locals_=locals_, self_ip=self_ip, bad_targets=bad_targets),
         "state_text": STATE_TEXT,
     }
     sys.stdout.write(json.dumps(payload, ensure_ascii=False))

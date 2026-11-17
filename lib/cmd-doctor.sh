@@ -148,6 +148,27 @@ if [[ -f "${K8SPREP_INVENTORY}" ]]; then
   _n="$(grep -cE '^\s+ansible_host:' "${K8SPREP_INVENTORY}" 2>/dev/null || true)"
   ok "清单存在：${K8SPREP_INVENTORY}"
   note "含 ansible_host 的条目：${_n:-0} 台"
+  # 只写在 children 的组里、没写 ansible_host 的主机 —— 这些名字在 Ansible 眼里是真实主机，
+  # hosts: all 的 play 会去连它们，netcheck 也会把它们当探测目标。现场踩过：换了机器名却
+  # 没清空示例的 worker 名单，结果每条端口规则都挂着十来条「地址解析失败」，看着像全阻塞。
+  _ghost="$(python3 -c '
+import sys, yaml
+d = yaml.safe_load(open(sys.argv[1], encoding="utf-8")) or {}
+allv = d.get("all") or {}
+decl = allv.get("hosts") or {}
+names = set(decl)
+for _g, _v in (allv.get("children") or {}).items():
+    names |= set((_v or {}).get("hosts") or {})
+ghost = [h for h in names
+         if not ((decl.get(h) or {}).get("ansible_host")
+                 or (decl.get(h) or {}).get("netcheck_addr"))]
+print(" ".join(sorted(ghost)))
+' "${K8SPREP_INVENTORY}" 2>/dev/null || true)"
+  if [[ -n "${_ghost}" ]]; then
+    wt "有 $(wc -w <<<"${_ghost}") 台主机只出现在组里、没写 ansible_host："
+    note "${_ghost}"
+    note "这些名字会被 check 当成探测目标（报「清单主机无法解析」），hosts: all 的 play 也会去连 → 补 ansible_host，或从组里删掉"
+  fi
   if [[ "${K8SPREP_INVENTORY}" == *'.example' ]]; then
     wt "当前用的是 .example 模板（10.0.0.x 手册地址），现场要改成实际地址"
     note "cp inventory/hosts.yml.example inventory/hosts.yml 然后编辑"
