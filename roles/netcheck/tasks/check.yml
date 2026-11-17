@@ -6,9 +6,11 @@
 #   ports     看**本机**端口是否被占用、防火墙是否放行（单机视角）
 #   netcheck  看**节点到节点**这条路径通不通（网络视角）
 #
-# 表里的端口大多还没启动，所以不能只判「连得上/连不上」，必须把两种情况分开：
-#   refused  收到 RST      -> 包到了对端内核，路径与防火墙都通，只是没进程监听（装之前正常）
-#   timeout  没有任何回应  -> 被 DROP 或路由不通，这是真问题（KubeKey 会卡在这）
+# 表里的端口大多还没启动，所以不能只判「连得上/连不上」，必须把几种情况分开：
+#   refused   收到 RST      -> 包到了对端内核，路径与防火墙都通，只是没进程监听（装之前正常）
+#   notlisten 同 RST        -> 同一个信号，但 netcheck_expect=listen 时表示「服务该起没起」
+#   timeout   没有任何回应  -> 被 DROP 或路由不通，这是真问题（KubeKey 会卡在这）
+#   rejected  被 REJECT     -> 对端防火墙显式拦了这一条（iptables REJECT 回 EACCES）
 #
 # 探测在**每台节点本地**发起（不建立节点间 SSH 互信，也不用在控制机装 nc）：
 # 控制机把目标地址与规则编译成 JSON 传给节点，节点用 python3 并发探测并回传结果。
@@ -99,10 +101,14 @@
         _nc_job:
           self: "{{ inventory_hostname }}"
           self_ip: "{{ _nc_addr[inventory_hostname] | default(inventory_hostname) }}"
+          # 注意：下面这些数字经 `{{ }}` 模板化后会变成**字符串**（ansible-core < 2.19
+          # 默认非 native jinja2，标量模板结果 = AnsibleUnsafeText），to_json 出来是
+          # "timeout": "2.0"。探针里用 num() 强转回数值；不要以为写了 | float 就是数字。
           timeout: "{{ netcheck_timeout | default(2) | float }}"
           threads: "{{ netcheck_threads | default(64) | int }}"
           max_ports: "{{ netcheck_max_ports_per_rule | default(4) | int }}"
           mesh_limit: "{{ netcheck_mesh_limit | default(40) | int }}"
+          expect: "{{ netcheck_expect | default('path') }}"
           addr: "{{ _nc_addr }}"
           roles: "{{ _nc_roles }}"
           rules: "{{ netcheck_rules | default([]) }}"

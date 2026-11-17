@@ -8,5 +8,11 @@ netcheck_threads: 64           # 每台节点上的并发探测数
 netcheck_max_ports_per_rule: 4 # 端口区间超过这个数就等距抽样（NodePort 两万多个不能全扫）
 netcheck_mesh_limit: 40        # 节点数超过这个值不再做全互联，只验「每台 → 控制面」
 
+# 判定模式：
+#   path   —— 安装前用（默认）。只验证「路径 + 防火墙是否放行」，端口没启动收到 RST 算通过
+#   listen —— 安装后用。端口必须已经在听，收到 RST 判阻塞（服务没起来）
+# 命令行临时切换：./k8s-prep check netcheck -e netcheck_expect=listen
+netcheck_expect: path
+
 netcheck_roles: {}
 netcheck_rules: []

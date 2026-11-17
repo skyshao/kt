@@ -182,12 +182,19 @@ report_include_raw: true         # 报告里是否附逐节点原始采集值
 # 判定口径（重要）：
 #   对端回 RST（端口没进程监听） -> 视为「路径可达」，装 K8s 之前这是正常状态，不算问题
 #   完全没回应（超时）           -> 视为不通，多半是防火墙 DROP 或路由不对
+#   被 REJECT（EACCES）          -> 对端防火墙显式拦了，阻塞项
 #   所以这份清单在服务还没启动时也能跑，不会满屏红。
 netcheck_enabled: true
 netcheck_timeout: 2              # 单条探测超时（秒）
 netcheck_threads: 64             # 每台节点并发探测数
 netcheck_max_ports_per_rule: 4   # 端口区间超过这个数就等距抽样（NodePort 两万多个不能全扫）
 netcheck_mesh_limit: 40          # 节点数超过这个值只验「每台 → 控制面」，不再全互联
+
+# 判定模式。装之前和装之后要验的不是同一件事，用这个开关区分：
+#   path    安装前（默认）。只验「路径 + 防火墙放行」—— 端口没启动、收到 RST 算通过。
+#   listen  安装后验收。端口必须已经在听，收到 RST 判阻塞（服务没起来）。
+# 验收时临时切：./k8s-prep check netcheck -e netcheck_expect=listen
+netcheck_expect: path
 
 # 探测地址从哪来。两种取值：
 #   inventory  按主机取 netcheck_addr > ansible_host > 主机名（默认，地址写错就按错地址探）

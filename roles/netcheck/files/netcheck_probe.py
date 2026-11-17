@@ -10,10 +10,16 @@
         这是**真问题**，KubeKey 装到一半会卡在这里。
     本脚本用 connect_ex 的 errno 把两者分开，并把结论落到不同的 state 上。
 
+    两种判定模式（job.expect）：
+      - path（默认，安装前）：只验证「路径 + 防火墙是否放行」。RST 判 ok，
+        因为端口没启动、收到 RST 恰恰证明包到了对端内核且没有被拦。
+      - listen（安装后验收）：端口此时必须已经在听，同一个 RST 判为阻塞。
+
 输入：argv[1] 是 base64 的 JSON 作业描述（由 role 生成，避免引号地狱）：
     {
       "self": "bj-test-node01", "self_ip": "10.0.0.51",
       "timeout": 2, "threads": 64, "max_ports": 4, "mesh_limit": 40,
+      "expect": "path",                       # path（安装前）| listen（安装后验收）
       "addr": {"bj-test-node01": "10.0.0.51", ...},
       "roles": {"all": ["bj-test-node01", ...], "control": [...]},
       "rules": [{"app": "ssh", "proto": "tcp", "ports": "22",
@@ -40,6 +46,8 @@ STATE_TEXT = {
     "open": "监听中",
     "refused": "可达（未监听）",
     "timeout": "超时（疑似被 DROP）",
+    "rejected": "被防火墙拒绝（REJECT）",
+    "notlisten": "未监听（验收要求已启动）",
     "unreachable": "路由不可达",
     "error": "探测出错",
     "reply": "有应答",
@@ -106,8 +114,41 @@ def _family(ip):
     return socket.AF_INET6 if ":" in ip else socket.AF_INET
 
 
+class JobParamError(Exception):
+    """作业参数本身不对（不是网络不通）。"""
+
+
+def num(job, key, cast, default):
+    """把作业里的数值参数转回数值类型。
+
+    为什么非要转一次：role 里的 `_nc_job` 是用 `{{ ... }}` 拼出来的 dict，
+    在 ansible-core < 2.19（默认非 native jinja2）下，每个被模板化的**标量**
+    都变成 AnsibleUnsafeText 字符串，`to_json` 出来就是 `"timeout": "2.0"`。
+    `socket.settimeout("2.0")` 抛的是 TypeError，而 TypeError 不是 OSError，
+    tcp_probe 接不住，会被 run_probe 的兜底 except 吞成 state=error ——
+    表现是**每一条规则都显示「探测出错」**，看着像网络全坏，其实是参数类型不对。
+    （1.3.4 现场踩过：一份报告 16 项阻塞全部由这一个字符串造成。）
+
+    转不了就直接报错退出：宁可让 role 出一条「探针无法执行」，
+    也不要拿错误的 timeout 去探测、再产出一堆假结论。
+    """
+    raw = job.get(key, default)
+    try:
+        if cast is int:
+            f = float(raw)
+            if f != int(f):
+                raise ValueError("不是整数")
+            return int(f)
+        return cast(raw)
+    except (TypeError, ValueError) as exc:
+        raise JobParamError(
+            "%s=%r（%s，%s）转不成数字" % (key, raw, type(raw).__name__, exc))
+
+
 def tcp_probe(ip, port, timeout):
     """返回 (state, 毫秒)。state 的语义见文件头注释。"""
+    # 兜底再转一次：即使上层漏了，也不能让 TypeError 变成「探测出错」
+    port, timeout = int(port), float(timeout)
     t0 = time.time()
     s = None
     try:
@@ -125,6 +166,11 @@ def tcp_probe(ip, port, timeout):
     except OSError as e:
         if e.errno in (errno.EHOSTUNREACH, errno.ENETUNREACH, errno.EHOSTDOWN, errno.ENETDOWN):
             return "unreachable", int((time.time() - t0) * 1000)
+        # iptables/firewalld 用 REJECT --reject-with icmp-admin-prohibited 时，
+        # connect() 拿到的是 EACCES —— 包被对端明确拒绝了，是阻塞项，但和
+        # 「超时（DROP）」处置不同：说明规则是显式写的，直接去放行那一条即可
+        if e.errno in (errno.EACCES, errno.EPERM):
+            return "rejected", int((time.time() - t0) * 1000)
         return "error", int((time.time() - t0) * 1000)
     finally:
         if s is not None:
@@ -145,6 +191,7 @@ def udp_probe(ip, port, timeout):
     WSAECONNRESET），所以这里把 ConnectionResetError 也当作 refused；其余无法归类的
     错误一律按 silent 处理 —— UDP 本来就判不准，不能因为一个 errno 就报阻塞。
     """
+    port, timeout = int(port), float(timeout)
     t0 = time.time()
     s = None
     try:
@@ -174,25 +221,30 @@ def udp_probe(ip, port, timeout):
 
 def run_probe(job, probe):
     proto, ip, port = probe["proto"], probe["ip"], probe["port"]
+    timeout = float(job.get("timeout", 2))
     if proto == "udp":
-        state, ms = udp_probe(ip, port, job["timeout"])
+        state, ms = udp_probe(ip, port, timeout)
     else:
-        state, ms = tcp_probe(ip, port, job["timeout"])
+        state, ms = tcp_probe(ip, port, timeout)
     return state, ms
 
 
 JUDGE_NOTE = (
-    "收到 RST = 包到对端、路径与防火墙通（端口没启动属正常）；"
+    "收到 RST = 包到对端、路径与防火墙通（端口没启动属正常，这正是安装前应有的状态）；"
     "超时 = 被 DROP 或路由不通（真问题）；"
+    "被拒绝（REJECT）= 对端防火墙显式拦了这一条，去放行即可；"
     "UDP 只做弱判定：有 ICMP unreachable 视为通，完全没回应不判失败。"
-    "注意：防火墙用 REJECT 而非 DROP 时，表现同样是「可达但未监听」，需人工确认一次"
+    "本次验证的是「路径与防火墙是否放行」，不是「服务是否已启动」；"
+    "装完 kubekey 后用 -e netcheck_expect=listen 复查服务是否真的在听"
 )
 
 # 一条规则「整条全不通」时才有必要给排查方向，否则太吵
 STATE_HINT = {
     "timeout": "对端一点回应都没有：中间设备 DROP、对端防火墙 DROP，或者这个地址在对端根本不存在",
+    "rejected": "对端防火墙用 REJECT 明确拒绝了：firewall-cmd / iptables 里放行这一条端口即可",
+    "notlisten": "验收模式下端口必须是「在听」的：服务没起来，查 systemctl status kubelet / kubectl get pod",
     "unreachable": "ICMP 不可达：网段 / 路由 / 网关不对，先 ip route get 一下这个地址",
-    "error": "探测本身出错（创建或连接 socket 失败），看本机 ulimit / 网络栈",
+    "error": "探测本身出错（socket 报错但不是超时/拒绝）：看本机 ulimit -n 和网络栈，少量出现可忽略",
     "dnsfail": "地址解析不了：清单里没写 ansible_host，探的是主机名，而节点上没有 hosts 记录",
 }
 
@@ -326,7 +378,7 @@ def rule_detail(r):
 
 
 def build_findings(out_rules, elapsed, targets=None, self_name="", locals_=None, self_ip="",
-                   bad_targets=None):
+                   bad_targets=None, expect="path"):
     """把探测结果编译成结论列表（level / item / detail）。
 
     判定放在这里而不是 role 的 Jinja 里，是被 ansible 的模板语义逼出来的：
@@ -455,7 +507,13 @@ def build_findings(out_rules, elapsed, targets=None, self_name="", locals_=None,
                       "在 group_vars/all/vars.yml 的 netcheck_roles 里补上 hosts 才会探测" % "、".join(skipped),
         })
 
-    findings.append({"level": "info", "item": "判定口径", "detail": JUDGE_NOTE})
+    if expect == "listen":
+        note = ("验收模式（netcheck_expect=listen）：端口必须已经在听。"
+                "收到 RST 判为阻塞（服务没起来），超时 = 被 DROP 或路由不通，"
+                "REJECT = 对端防火墙显式拦下。UDP 只做弱判定。")
+    else:
+        note = JUDGE_NOTE
+    findings.append({"level": "info", "item": "判定口径", "detail": note})
     return findings
 
 
@@ -469,11 +527,27 @@ def main():
     self_ip = job.get("self_ip", "")
     addr = job.get("addr", {})
     roles = job.get("roles", {})
-    timeout = float(job.get("timeout", 2))
-    threads = int(job.get("threads", 64))
-    max_ports = int(job.get("max_ports", 4))
-    mesh_limit = int(job.get("mesh_limit", 40))
+    try:
+        timeout = num(job, "timeout", float, 2.0)
+        threads = max(1, num(job, "threads", int, 64))
+        max_ports = max(1, num(job, "max_ports", int, 4))
+        mesh_limit = num(job, "mesh_limit", int, 40)
+    except JobParamError as exc:
+        # 退出码 3：role 侧会命中「探针无法执行」，把 stderr 原样给人看，
+        # 而不是产出一份每条都「探测出错」的假报告
+        sys.stderr.write("作业参数错误：%s\n" % exc)
+        return 3
+    # run_probe / expand_ports 都直接读 job 里的值，转换结果必须写回去
+    job["timeout"] = timeout
+    job["threads"] = threads
+    job["max_ports"] = max_ports
+    job["mesh_limit"] = mesh_limit
     all_nodes = roles.get("all", []) or []
+    # path（默认，安装前）：只验路径与防火墙是否放行，端口没起是正常态
+    # listen（安装后验收）：端口必须在听，收到 RST 视为阻塞
+    expect = str(job.get("expect") or "path").strip().lower()
+    if expect not in ("path", "listen"):
+        expect = "path"
 
     def ip_of(name):
         # 清单里的名字优先换成 ansible_host；现场直接填的 IP / VIP 原样使用
@@ -601,8 +675,13 @@ def main():
                     state, _ms = fut.result()
                 except Exception:  # noqa: BLE001 —— 单条探测异常不影响整批
                     state = "error"
+                # 验收模式（netcheck_expect=listen）：装了 K8s 之后端口就该在听，
+                # 这时「可达但未监听」是真问题 —— 同一个 RST，安装前是正常态，
+                # 安装后是服务没起来，靠模式区分，不能靠探针猜
+                if expect == "listen" and state == "refused":
+                    state = "notlisten"
                 counts[state] = counts.get(state, 0) + 1
-                if state in ("timeout", "unreachable", "error", "dnsfail"):
+                if state in ("timeout", "unreachable", "rejected", "notlisten", "error", "dnsfail"):
                     result["fail_total"] += 1
                     if len(fails) < 30:
                         fails.append({"dst": p["name"], "ip": p["ip"], "port": p["port"], "state": state})
@@ -624,7 +703,9 @@ def main():
         "bad_targets": sorted(bad_targets),
         "rules": out_rules,
         "findings": build_findings(out_rules, elapsed, targets=targets, self_name=self_name,
-                                   locals_=locals_, self_ip=self_ip, bad_targets=bad_targets),
+                                   locals_=locals_, self_ip=self_ip, bad_targets=bad_targets,
+                                   expect=expect),
+        "expect": expect,
         "state_text": STATE_TEXT,
     }
     sys.stdout.write(json.dumps(payload, ensure_ascii=False))
