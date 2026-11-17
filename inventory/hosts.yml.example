@@ -9,6 +9,9 @@
 #   2) data_disk_device —— 数据盘整盘设备名；没有数据盘写 ""，该主机会自动跳过磁盘动作
 #   3) children 里各分组挂哪些机器
 #
+# 可选：netcheck_addr —— 节点之间互 ping 用的地址。不写就沿用 ansible_host。
+#   两者不是同一个（管理网 / NAT / 带外口）时，netcheck 会全线超时，务必单独指定。
+#
 # 本文件不出现任何口令：账号信息在加密台账 group_vars/all_vault.yml 中维护。
 # 主机名规则：^[a-z0-9]([-a-z0-9]*[a-z0-9])?$，长度 <= 63（K8s 节点名硬约束，
 # KubeKey 直接用 hostname 作为节点名，改了名字集群就认不到，务必先定好）
@@ -23,6 +26,7 @@ all:
     # ---- 控制面（手册建议 3 台做到 etcd 高可用） ----
     bj-test-cpu-master01:
       ansible_host: 10.0.0.51
+      # netcheck_addr: 192.168.1.11   # 节点互通地址与 ansible_host 不同时填这行
       node_arch: amd64            # KubeKey 的 arch：amd64 / arm64
       data_disk_device: /dev/sdb  # 数据盘整盘设备；不确定就留 "" 先跑 check datadisk 看 lsblk
       gpu_vendor: none

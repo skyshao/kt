@@ -25,6 +25,7 @@
 
 import base64
 import errno
+import ipaddress
 import json
 import socket
 import sys
@@ -186,6 +187,22 @@ JUDGE_NOTE = (
     "注意：防火墙用 REJECT 而非 DROP 时，表现同样是「可达但未监听」，需人工确认一次"
 )
 
+# 一条规则「整条全不通」时才有必要给排查方向，否则太吵
+STATE_HINT = {
+    "timeout": "对端一点回应都没有：中间设备 DROP、对端防火墙 DROP，或者这个地址在对端根本不存在",
+    "unreachable": "ICMP 不可达：网段 / 路由 / 网关不对，先 ip route get 一下这个地址",
+    "error": "探测本身出错（创建或连接 socket 失败），看本机 ulimit / 网络栈",
+    "dnsfail": "地址解析不了：清单里没写 ansible_host，探的是主机名，而节点上没有 hosts 记录",
+}
+
+
+def is_ip(text):
+    try:
+        ipaddress.ip_address(str(text))
+        return True
+    except ValueError:
+        return False
+
 
 def rule_label(r):
     """规则标题，例如『端口 etcd（TCP 2379-2380）』。"""
@@ -223,7 +240,13 @@ def rule_detail(r):
             for f in (r["fail"] or [])[:6]
         )
         more = (" 等 %d 条" % bad) if bad > 6 else ""
-        return "%d/%d 条路径不通：%s%s%s" % (bad, probes, pairs, more, suffix)
+        text = "%d/%d 条路径不通：%s%s" % (bad, probes, pairs, more)
+        # 整条规则全不通时才给排查方向 —— 只挂一两条时多半是对端单个服务没起，不用引导
+        if bad >= probes:
+            worst = max(STATE_HINT, key=lambda s: counts.get(s, 0)) if counts else ""
+            if worst and counts.get(worst, 0) >= probes:
+                text += "  提示：" + STATE_HINT[worst]
+        return text + suffix
 
     # UDP 没有握手，全部无应答时不能报失败，只能说明「判不了」
     if r["proto"] == "udp" and counts.get("silent", 0) >= probes:
@@ -238,7 +261,7 @@ def rule_detail(r):
     return text + suffix
 
 
-def build_findings(out_rules, elapsed):
+def build_findings(out_rules, elapsed, targets=None, self_name=""):
     """把探测结果编译成结论列表（level / item / detail）。
 
     判定放在这里而不是 role 的 Jinja 里，是被 ansible 的模板语义逼出来的：
@@ -247,8 +270,32 @@ def build_findings(out_rules, elapsed):
     于是 `{% if _probes == 0 %}` 恒假、`_bad > 0` 直接抛
     『'>' not supported between instances of 'AnsibleUnsafeText' and 'int'』。
     判定在 Python 里做，与 ansible 版本无关，也能离线单测。
+
+    targets: [(对端主机名, 实际探测用的地址)]，只含对端，不含本机。
     """
     findings = []
+
+    # 把「到底拨的是哪个地址」写进报告。现场最常见的误判是：节点之间用业务网互通，
+    # 而 ansible_host 写的是管理网 / NAT 地址，于是每条规则都超时，看着像"全阻塞"。
+    if targets:
+        items = ["%s=%s" % (n, ip) for n, ip in targets]
+        findings.append({
+            "level": "info",
+            "item": "探测目标",
+            "detail": "本机拨的是：" + "、".join(items) +
+                      "（取清单里的 netcheck_addr，没配就用 ansible_host；"
+                      "地址不对就在清单里给主机加 netcheck_addr）",
+        })
+        named = [n for n, ip in targets if not is_ip(ip)]
+        if named:
+            findings.append({
+                "level": "warn",
+                "item": "探测目标是主机名",
+                "detail": "%s 没有 ansible_host / netcheck_addr，只能拿主机名当目标；"
+                          "节点之间若没有 /etc/hosts 或 DNS 记录，会全部『地址解析失败』。"
+                          "修法：在 inventory/hosts.yml 里给这些主机补 ansible_host"
+                          "（节点互通用的那个 IP）" % "、".join(named),
+            })
 
     total = sum(r["probes"] for r in out_rules)
     covered = len([r for r in out_rules if r["probes"] > 0])
@@ -403,12 +450,15 @@ def main():
         out_rules.append(result)
 
     elapsed = round(time.time() - started, 2)
+    targets = [(name, ip) for name, ip in addr.items()
+               if name != self_name and ip != self_ip]
     payload = {
         "host": self_name,
         "self_ip": self_ip,
         "elapsed": elapsed,
+        "targets": targets,
         "rules": out_rules,
-        "findings": build_findings(out_rules, elapsed),
+        "findings": build_findings(out_rules, elapsed, targets=targets, self_name=self_name),
         "state_text": STATE_TEXT,
     }
     sys.stdout.write(json.dumps(payload, ensure_ascii=False))

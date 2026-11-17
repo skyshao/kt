@@ -54,11 +54,15 @@
 # ---------------------------------------------------------------- 采集
 - name: 采集与判定
   block:
-    - name: "采集 | 组装全量节点地址表（缺 ansible_host 时退回主机名）"
+    # 探测地址优先取 netcheck_addr（节点之间真正互通的那张网），其次 ansible_host（控制机连的
+    # 那个地址，可能是管理网或 NAT 后的地址 —— 用它探测会全线超时，看着像"全阻塞"），最后主机名
+    - name: "采集 | 组装全量节点地址表（netcheck_addr > ansible_host > 主机名）"
       ansible.builtin.set_fact:
         _nc_addr: >-
           {{ (_nc_addr | default({}))
-             | combine({ item: (hostvars[item]['ansible_host'] | default(item, true)) }) }}
+             | combine({ item: (hostvars[item]['netcheck_addr']
+                                | default(hostvars[item]['ansible_host']
+                                          | default(item, true), true)) }) }}
       loop: "{{ groups['all'] | default([]) }}"
 
     - name: "采集 | 解析角色 → 目标列表（组内主机 + 现场追加的 IP/VIP）"
