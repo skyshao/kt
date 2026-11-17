@@ -55,13 +55,16 @@ done
 [[ -n "$SRC" && -n "$DEST" ]] || { usage; exit 1; }
 [[ -e "$SRC" ]] || die "本地路径不存在：$SRC"
 
-jesc() { printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'; }
-
-ARGS="{\"src\":\"$(jesc "$(realpath "$SRC")")\",\"dest\":\"$(jesc "$DEST")\""
-[[ -n "$MODE"  ]] && ARGS+=",\"mode\":\"$(jesc "$MODE")\""
-[[ -n "$OWNER" ]] && ARGS+=",\"owner\":\"$(jesc "$OWNER")\""
-$REMOTE_BACKUP && ARGS+=",\"backup\":true"
-ARGS+="}"
+# ansible 的 -a 只吃 k=v，不能传 JSON —— 传 JSON 会报
+#   this task 'copy' has extra params, which is only allowed in the following modules
+# （那几个模块都是自由格式的 command/shell/raw）。所以这里按 k=v 拼。
+kv_reset
+kv_add src  "$(realpath "$SRC")"
+kv_add dest "$DEST"
+kv_add mode "$MODE"
+kv_add owner "$OWNER"
+$REMOTE_BACKUP && kv_add backup yes
+ARGS="$K8S_KV"
 
 require_ansible
 require_inventory

@@ -11,7 +11,7 @@ export K8SPREP_ROOT
 
 # 版本与提交号：现场排查第一件事是确认「跑的是哪份代码」。
 # 之前踩过：控制机上的工作区停在旧提交，报的是早已修掉的错误，双方对着不同代码讨论。
-K8SPREP_VERSION="1.2.5"
+K8SPREP_VERSION="1.2.6"
 K8SPREP_REV=""
 k8s_prep_rev() {
   if [[ -z "${K8SPREP_REV}" ]]; then
@@ -440,6 +440,31 @@ k8s_target() {
   fi
   _K8SPREP_TARGET_SET="$val"
   K8SPREP_TARGET="$val"
+}
+
+# ---------------------------------------------------------------- ad-hoc 参数
+# ansible 的 -a 只接受 k=v 自由格式。传 JSON（-a '{"src":"..."}'）会被当成
+# 「任务级额外参数」，直接报：
+#   this task 'copy' has extra params, which is only allowed in the following modules:
+#   shell / command / raw / script / include_* ...
+# 所以这里把值按 k=v 拼，值里有空格或引号时用单引号包起来（Ansible 侧按 shlex 解析）。
+kv_quote() {
+  local v="$1"
+  if [[ "$v" =~ ^[A-Za-z0-9_./:@%+=,-]+$ ]]; then
+    printf '%s' "$v"
+  else
+    printf "'%s'" "$(printf '%s' "$v" | sed "s/'/'\\\\''/g")"
+  fi
+}
+
+# kv_add key value —— 往 K8S_KV 里追加一项（空值跳过）。
+# 用全局累加器而不是 nameref：现场有些国产系统的 bash 还停在 4.2，local -n 用不了。
+K8S_KV=""
+kv_reset() { K8S_KV=""; }
+kv_add() {
+  local key="$1" val="${2:-}"
+  [[ -n "$val" ]] || return 0
+  K8S_KV="${K8S_KV:+${K8S_KV} }${key}=$(kv_quote "$val")"
 }
 
 # 输出 ansible 命令行参数，每行一个 token，供 mapfile 读取

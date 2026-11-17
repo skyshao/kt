@@ -56,10 +56,12 @@ done
 DEST="${DEST:-${K8SPREP_ROOT}/reports/fetched/${K8SPREP_RUN_ID}}"
 mkdir -p "$DEST"
 
-jesc() { printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'; }
-ARGS="{\"src\":\"$(jesc "$SRC")\",\"dest\":\"$(jesc "$(realpath "$DEST")")/\""
-$FLAT && ARGS+=",\"flat\":true"
-ARGS+="}"
+# -a 用 k=v（JSON 会被 ansible 判成任务级额外参数，报 extra params）
+kv_reset
+kv_add src  "$SRC"
+kv_add dest "$(realpath "$DEST")/"
+$FLAT && kv_add flat yes
+ARGS="$K8S_KV"
 
 require_ansible
 require_inventory
