@@ -98,3 +98,12 @@ modules:
     default: true
     needs: [connectivity]
     risk: low
+
+  - name: netcheck
+    title: 节点间端口连通性
+    summary: 按端口需求表逐条验证节点到节点的 TCP/UDP 可达性；区分「端口未启动（正常）」与「被 DROP/路由不通（真问题）」，ipip 协议单独说明
+    check: true
+    apply: false
+    default: true
+    needs: [connectivity]
+    risk: low

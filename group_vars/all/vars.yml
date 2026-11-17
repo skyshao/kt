@@ -174,3 +174,66 @@ ports_extra: []                  # 现场追加，格式同上
 # ---------------------------------------------------------------- 11. 报告
 report_title: "K8s 安装前置检查报告"
 report_include_raw: true         # 报告里是否附逐节点原始采集值
+
+# ---------------------------------------------------------------- 12. 节点间端口连通性（netcheck）
+# 来源：AI 算力管理平台《端口需求表》（1.6 / 2.x 两个 sheet）。
+# 与第 10 节 ports 的分工：ports 看本机端口占用与防火墙，这一节看节点到节点这条路径通不通。
+#
+# 判定口径（重要）：
+#   对端回 RST（端口没进程监听） -> 视为「路径可达」，装 K8s 之前这是正常状态，不算问题
+#   完全没回应（超时）           -> 视为不通，多半是防火墙 DROP 或路由不对
+#   所以这份清单在服务还没启动时也能跑，不会满屏红。
+netcheck_enabled: true
+netcheck_timeout: 2              # 单条探测超时（秒）
+netcheck_threads: 64             # 每台节点并发探测数
+netcheck_max_ports_per_rule: 4   # 端口区间超过这个数就等距抽样（NodePort 两万多个不能全扫）
+netcheck_mesh_limit: 40          # 节点数超过这个值只验「每台 → 控制面」，不再全互联
+
+# 端口表里的「访问源/访问目标」写的是角色名，这里把角色映射到清单里的组或具体地址。
+# 条件性目标（harbor / nfs / ntp / 外部组件 / LB）默认留空 —— 现场用了哪个就填哪个，
+# 没填的规则会以「未配置的目标」提示一次，不会误报为不通。
+netcheck_roles:
+  all:      { groups: [k8s_master, k8s_worker] }   # 集群所有节点
+  control:  { groups: [k8s_master] }               # 集群管理节点
+  worker:   { groups: [k8s_worker] }
+  harbor:   { hosts: [] }                          # 例：["harbor.customer.local"] 或 ["10.0.0.10"]
+  nfs:      { hosts: [] }                          # 例：["10.0.0.20"]
+  ntp:      { groups: [ntp_server] }               # 清单里没这个组时自动跳过
+  lb:       { hosts: [] }                          # apiserver 的 LB / VIP，例：["10.0.0.100"]
+  external: { hosts: [] }                          # 外部数据库 / Redis / ClickHouse / MinIO
+
+# 规则表。字段：
+#   app       应用名（报告里显示）
+#   proto     tcp / udp / ipip
+#   ports     "22"、"2379-2380"、"111/2049/20048"；ipip 无端口，留空
+#   from/to   源/目标角色（对应上面的 netcheck_roles）
+#   required  true = 不通算阻塞；false = 只告警（按需开放 / 二选一 / 条件性端口）
+netcheck_rules:
+  # ---- ssh：工具本身与 KubeKey 都依赖，可改成自定义端口 ----
+  - { app: ssh,            proto: tcp,  ports: "22",              from: all, to: all,     required: true }
+  # ---- 控制面 ----
+  - { app: etcd,           proto: tcp,  ports: "2379-2380",       from: all, to: control, required: true }
+  - { app: apiserver,      proto: tcp,  ports: "6443",            from: all, to: control, required: true }
+  # ---- 网络插件（Calico）----
+  - { app: calico,         proto: tcp,  ports: "9099-9100",       from: all, to: all,     required: true }
+  - { app: bgp,            proto: tcp,  ports: "179",             from: all, to: all,     required: true }
+  - { app: vxlan,          proto: udp,  ports: "4789",            from: all, to: all,     required: false }  # 仅 vxlan 模式
+  - { app: ipip,           proto: ipip, ports: "",                from: all, to: all,     required: false }  # 协议号 4，无法端口探测
+  # ---- kubelet / nodePort / DNS ----
+  - { app: kubelet,        proto: tcp,  ports: "10250-10258",     from: all, to: all,     required: true }
+  - { app: dns,            proto: tcp,  ports: "53",              from: all, to: all,     required: true }
+  - { app: dns-udp,        proto: udp,  ports: "53",              from: all, to: all,     required: false }
+  - { app: metrics-server, proto: tcp,  ports: "8443",            from: all, to: all,     required: false }
+  - { app: nodeport,       proto: tcp,  ports: "30000-32767",     from: all, to: all,     required: false }  # 按需开放，抽样探测
+  - { app: 平台登录,        proto: tcp,  ports: "30880-30889",     from: all, to: all,     required: true }   # NodePort 里的平台入口
+  # ---- ingress / 镜像仓库 / 存储 / 时间 ----
+  - { app: ingress,        proto: tcp,  ports: "8008/4438",       from: all, to: all,     required: false }
+  - { app: harbor,         proto: tcp,  ports: "80/443",          from: all, to: harbor,  required: false }
+  - { app: nfs,            proto: tcp,  ports: "111/2049/20048",  from: all, to: nfs,     required: false }  # 用 NFS 持久化才需要
+  - { app: ntp,            proto: udp,  ports: "123",             from: all, to: ntp,     required: false }
+  # ---- 对接外部组件（用内置组件时把这些 to 改成 [] 即可，或直接删掉）----
+  - { app: 外部数据库,      proto: tcp,  ports: "2883/4000/3306",  from: all, to: external, required: false }
+  - { app: redis,          proto: tcp,  ports: "6379/26379",      from: all, to: external, required: false }
+  - { app: clickhouse,     proto: tcp,  ports: "9000",            from: all, to: external, required: false }
+  - { app: elasticsearch,  proto: tcp,  ports: "9200",            from: all, to: external, required: false }
+  - { app: minio,          proto: tcp,  ports: "80/443",          from: all, to: external, required: false }

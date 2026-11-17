@@ -100,4 +100,13 @@
   roles:
     - ports
 
+# 节点之间是否真的通：端口表里的端口大多还没启动，所以判的是「路径」而不是「服务」。
+# 每台节点本地发起探测，不建立节点间 SSH 互信。
+- name: "模块 | 节点间端口连通性"
+  hosts: all
+  gather_facts: false
+  tags: [netcheck]
+  roles:
+    - netcheck
+
 - import_playbook: play-report.yml

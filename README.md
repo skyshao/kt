@@ -85,6 +85,7 @@ help        帮助（等价于 ./k8s-prep -h）
 | `runtime` | ✓ | ✓ | containerd / docker 版本、cgroup driver、仓库信任、sandbox 镜像 |
 | `dns` | ✓ | ✓ | resolv.conf 是否被 stub 接管、nameserver 可达性、仓库域名解析 |
 | `ports` | ✓ | — | K8s 端口占用、防火墙放行、NodePort 与本地端口范围冲突 |
+| `netcheck` | ✓ | — | 节点间端口连通性：按端口需求表逐条验路径，区分「端口没启动」与「被 DROP」 |
 
 新增模块 = 加一个 `roles/<name>/`（`tasks/check.yml` + 可选 `tasks/apply.yml` + `files/*_probe.sh`）+ 在 `modules/registry.yml` 注册一行，主脚本自动识别。
 
