@@ -11,7 +11,7 @@ export K8SPREP_ROOT
 
 # 版本与提交号：现场排查第一件事是确认「跑的是哪份代码」。
 # 之前踩过：控制机上的工作区停在旧提交，报的是早已修掉的错误，双方对着不同代码讨论。
-K8SPREP_VERSION="1.3.5"
+K8SPREP_VERSION="1.3.6"
 K8SPREP_REV=""
 k8s_prep_rev() {
   if [[ -z "${K8SPREP_REV}" ]]; then
@@ -37,6 +37,7 @@ K8SPREP_VAULT_FILE="${K8SPREP_GROUPVARS}/vault.yml"
 K8SPREP_VAULT_EXAMPLE="${K8SPREP_GROUPVARS}/vault.yml.example"
 K8SPREP_VAULT_CLIENT="${K8SPREP_ROOT}/vault-pass-client.sh"
 K8SPREP_REGISTRY="${K8SPREP_ROOT}/lib/registry.py"
+K8SPREP_SUMMARY="${K8SPREP_ROOT}/lib/summary.py"
 
 # 每次执行一个 run_id：日志、报告、backup 目录共用，便于把「这次改了什么、备份在哪」对上
 K8SPREP_RUN_ID="${K8SPREP_RUN_ID:-$(date +%Y%m%d-%H%M%S)}"
@@ -644,6 +645,17 @@ EOS
 
 # ---------------------------------------------------------------- 模块注册表
 reg() { python3 "${K8SPREP_REGISTRY}" "$@"; }
+
+# 一次执行的终端概览：哪台通过、哪台不通过、各自几条阻塞。
+# 数据来自 roles/report/templates/summary.json.j2 落下的 prep-summary-<run_id>.json；
+# 文件不存在（--no-report、或 playbook 中途崩掉）就静默跳过，不影响退出码。
+# 判定和排版都在 lib/summary.py 里，脚本这边只负责找文件。
+print_overview() {
+  local f="${K8SPREP_ROOT}/reports/prep-summary-${1:-${K8SPREP_RUN_ID}}.json"
+  [[ -f "$f" ]] || return 0
+  step "结果概览"
+  python3 "${K8SPREP_SUMMARY}" "$f" || true
+}
 
 all_modules()      { reg names; }
 default_modules()  { reg names --default-only; }

@@ -312,7 +312,13 @@ fi
 # ---------------------------------------------------------------- report 单跑
 if [[ "$CMD_" == "report" ]]; then
   step "生成汇总报告"
-  exec ansible-playbook "${COMMON[@]}" site.yml --tags report -e "prep_run_id=${K8SPREP_RUN_ID}"
+  # 不用 exec：exec 会直接顶掉当前进程，下面就没有机会打概览了
+  set +e
+  ansible-playbook "${COMMON[@]}" site.yml --tags report -e "prep_run_id=${K8SPREP_RUN_ID}"
+  _rp_rc=$?
+  set -e
+  print_overview
+  exit $_rp_rc
 fi
 
 # ---------------------------------------------------------------- check / apply
@@ -433,6 +439,13 @@ set +e
 "${CMD[@]}" 2>&1 | tee "${LOG_FILE}"
 RC=${PIPESTATUS[0]}
 set -e
+
+# 概览先打：ansible 失败（非 strict）时结论仍然有用，别让 die 把它吞掉
+if $NO_REPORT; then
+  dim "  --no-report：本次不生成报告，概览跳过"
+else
+  print_overview
+fi
 
 if [[ $RC -ne 0 ]]; then
   die "${PREP_MODE} 失败（rc=${RC}）

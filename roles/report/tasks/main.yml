@@ -25,6 +25,17 @@
   become: false
   run_once: true
 
+# 控制台概览的数据源：字段原样导出，排版与判定都在 lib/summary.py 里做，
+# 与 report.md.j2 各管一头 —— 报告是给人看的交付件，这份是给终端看的一屏概览。
+- name: 生成控制台概览摘要（机器可读）
+  ansible.builtin.template:
+    src: summary.json.j2
+    dest: "{{ prep_report_dir }}/prep-summary-{{ prep_run_id }}.json"
+    mode: '0644'
+  delegate_to: localhost
+  become: false
+  run_once: true
+
 - name: 输出结论摘要
   ansible.builtin.debug:
     msg:

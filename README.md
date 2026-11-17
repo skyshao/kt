@@ -24,7 +24,11 @@ vim inventory/hosts.yml        # 填 IP、分组、数据盘设备
 
 # 1) 体检：只读，不动机器
 ./k8s-prep check
-less reports/prep-report-*.md  # GO / NO-GO
+#    收尾会打一屏概览：哪台通过、哪台不通过、各自几条阻塞
+#    主机            地址             通过  告警  阻塞  结论
+#    bj-test-node01  192.168.136.131    58     2     0  通过
+#    bj-test-node02  192.168.136.132    56     2     2  不通过
+less reports/prep-report-*.md  # 明细：GO / NO-GO、逐条阻塞项与处置建议
 
 # 2) 按需落地（每次改前自动备份）
 ./k8s-prep apply time

@@ -1,0 +1,23 @@
+{#
+  控制台概览用的机器可读摘要。
+  为什么不直接解析 report.md：md 里的单元格会被长文本撑开、中文还要算宽度，
+  解析它等于再写一遍渲染逻辑。这里只导出「谁、什么级别、哪一条、说了什么」，
+  排版交给 lib/summary.py，改版式不用动 playbook。
+#}
+{% set _hosts = ansible_play_hosts | sort %}
+{
+  "run_id": {{ prep_run_id | default('') | to_json }},
+  "mode": {{ (prep_mode | default('check')) | to_json }},
+  "generated_at": {{ now(fmt='%Y-%m-%d %H:%M:%S') | to_json }},
+  "report": {{ ('reports/prep-report-' ~ prep_run_id ~ '.md') | to_json }},
+  "addr": {
+{% for h in _hosts %}
+    {{ h | to_json }}: {{ (hostvars[h].ansible_host | default('', true)) | to_json }}{{ "," if not loop.last }}
+{% endfor %}
+  },
+  "hosts": {
+{% for h in _hosts %}
+    {{ h | to_json }}: {{ (hostvars[h].prep_findings | default([])) | to_json(ensure_ascii=False) }}{{ "," if not loop.last }}
+{% endfor %}
+  }
+}
