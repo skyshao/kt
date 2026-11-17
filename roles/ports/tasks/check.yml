@@ -41,19 +41,22 @@
   ansible.builtin.set_fact:
     _cf: >-
       {{ _cf + [{
-           'level': 'fail' if _overlap else 'ok',
+           'level': 'fail' if (_overlap | bool) else 'ok',
            'item': 'NodePort 冲突',
            'detail': '本地端口范围 ' ~ (probe['ip_local_port_range'] | default('?'))
                      ~ '，NodePort ' ~ (ports_nodeport_range | default([30000, 32767]) | join('-'))
                      ~ ('  ← 两者重叠，节点上 NodePort 会与随机源端口抢用，表现为偶发连接失败'
-                        if _overlap else '  ← 无重叠')
+                        if (_overlap | bool) else '  ← 无重叠')
          }] }}
   vars:
+    # 这几个中间变量一定要在使用处再 | int：ansible-core < 2.19 非 native jinja2 下，
+    # `vars:` 里 `{{ ... | int }}` 的标量结果会变回字符串，直接比较就成了字典序比较
+    # （"32768" <= "30000" 为假），端口区间重叠就永远判不出来。
     _rs: "{{ (probe['ip_local_port_range'] | default('32768-60999')).split('-')[0] | int }}"
     _re: "{{ (probe['ip_local_port_range'] | default('32768-60999')).split('-')[-1] | int }}"
     _ns: "{{ (ports_nodeport_range | default([30000, 32767]))[0] | int }}"
     _ne: "{{ (ports_nodeport_range | default([30000, 32767]))[1] | int }}"
-    _overlap: "{{ (_rs <= _ne) and (_re >= _ns) }}"
+    _overlap: "{{ ((_rs | int) <= (_ne | int)) and ((_re | int) >= (_ns | int)) }}"
 
 - name: "判定 | 防火墙状态"
   ansible.builtin.set_fact:

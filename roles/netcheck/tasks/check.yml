@@ -13,6 +13,10 @@
 # 探测在**每台节点本地**发起（不建立节点间 SSH 互信，也不用在控制机装 nc）：
 # 控制机把目标地址与规则编译成 JSON 传给节点，节点用 python3 并发探测并回传结果。
 #
+# 判定与文案都在探针脚本里做（netcheck_probe.py 的 build_findings），role 只做搬运。
+# 原因见脚本注释：ansible-core < 2.19 非 native jinja2 下，`vars:` 里的标量模板会变回
+# 字符串，`_bad > 0` 这类比较会直接抛 TypeError —— 1.3.0 就是这么崩的。
+#
 # 关闭与缺规则的处理用 block 守卫，不用 meta: end_play ——
 # meta 放在带 when 的 block 里行为不可靠，一旦 when 不生效就是「模块永远不执行」。
 # ============================================================================
@@ -23,40 +27,33 @@
 
 - name: "判定 | 已关闭"
   ansible.builtin.set_fact:
-    _cf: >-
-      {{ [{
-           'level': 'info',
-           'item': '连通性检查',
-           'detail': '已通过 netcheck_enabled=false 关闭（只有现场明确只关心单机端口时才会这么做）'
-         }] }}
-  when: not _nc_enabled
+    _nc_findings:
+      - level: info
+        item: 连通性检查
+        detail: 已通过 netcheck_enabled=false 关闭（只有现场明确只关心单机端口时才会这么做）
+  when: not (_nc_enabled | bool)
 
 - name: "判定 | 规则表缺失"
   ansible.builtin.set_fact:
-    _cf: >-
-      {{ [{
-           'level': 'fail',
-           'item': '端口规则表',
-           'detail': 'netcheck_rules 为空，group_vars/all/vars.yml 第 12 节没加载到。
-                     多半是工作区还停在 v1.2.x（那时没有这个模块）。
-                     修法：git fetch origin && git reset --hard origin/main'
-         }] }}
-  when: _nc_enabled and not _nc_has_rules
+    _nc_findings:
+      - level: fail
+        item: 端口规则表
+        detail: >-
+          netcheck_rules 为空，group_vars/all/vars.yml 第 12 节没加载到。
+          多半是工作区还停在 v1.2.x（那时没有这个模块）。
+          修法：git fetch origin && git reset --hard origin/main
+  when: (_nc_enabled | bool) and not (_nc_has_rules | bool)
 
 - name: "记录前置结论（只在不能跑时）"
   ansible.builtin.include_tasks: "{{ playbook_dir }}/lib/tasks/finding.yml"
   vars:
     finding_module: netcheck
-    finding_items: "{{ _cf | default([]) }}"
-  when: not (_nc_enabled and _nc_has_rules)
+    finding_items: "{{ _nc_findings | default([]) }}"
+  when: not ((_nc_enabled | bool) and (_nc_has_rules | bool))
 
 # ---------------------------------------------------------------- 采集
 - name: 采集与判定
   block:
-    - name: 初始化结论列表
-      ansible.builtin.set_fact:
-        _cf: []
-
     - name: "采集 | 组装全量节点地址表（缺 ansible_host 时退回主机名）"
       ansible.builtin.set_fact:
         _nc_addr: >-
@@ -110,103 +107,25 @@
 
     - name: "判定 | 探针无法执行"
       ansible.builtin.set_fact:
-        _cf: >-
-          {{ _cf + [{
-               'level': 'fail',
-               'item': '端口探测脚本',
-               'detail': '探测脚本没有产出可解析结果（rc=' ~ (_nc_raw.rc | default('?') | string) ~ '）。
-                         常见原因：节点没有 python3，或 /bin/bash 不可用。
-                         stderr：' ~ ((_nc_raw.stderr | default('')) | trim | truncate(220))
-             }] }}
+        _nc_findings:
+          - level: fail
+            item: 端口探测脚本
+            detail: >-
+              探测脚本没有产出可解析结果（rc={{ _nc_raw.rc | default('?') | string }}）。
+              常见原因：节点没有 python3，或 /bin/bash 不可用。
+              stderr：{{ ((_nc_raw.stderr | default('')) | trim | truncate(220)) or '（空）' }}
       when: _nc is not defined
 
-    - name: "判定 | 探测范围"
+    - name: "判定 | 采用探针结论"
       ansible.builtin.set_fact:
-        _cf: >-
-          {{ _cf + [{
-               'level': 'info',
-               'item': '探测范围',
-               'detail': '本机发起 ' ~ (_nc.rules | selectattr('probes', 'gt', 0) | map(attribute='probes') | sum | default(0))
-                         ~ ' 条探测，覆盖 ' ~ (_nc.rules | selectattr('probes', 'gt', 0) | list | length)
-                         ~ ' 条规则，耗时 ' ~ (_nc.elapsed | default(0)) ~ ' 秒'
-             }] }}
+        _nc_findings: "{{ _nc.findings | default([]) }}"
       when: _nc is defined
-
-    # ------------------------------------------------------------ 逐条规则判定
-    - name: "判定 | 单条规则"
-      ansible.builtin.set_fact:
-        _cf: "{{ _cf + [_f] }}"
-      loop: "{{ (_nc | default({})).rules | default([]) }}"
-      loop_control:
-        label: "{{ item.app }}"
-      vars:
-        _c: "{{ item.counts | default({}) }}"
-        _open: "{{ _c.get('open', 0) | int }}"
-        _refused: "{{ _c.get('refused', 0) | int }}"
-        _silent: "{{ _c.get('silent', 0) | int }}"
-        _bad: "{{ item.fail_total | default(0) | int }}"
-        _probes: "{{ item.probes | default(0) | int }}"
-        # 建字符串，不要建 list 再渲染：vars 里的模板结果会被渲染成文本，
-        # list 会变成 "['a:22(timeout)']" 这种字面量，后面再 join 就错了。
-        _fail_pairs: >-
-          {%- set out = [] -%}
-          {%- for f in (item.fail | default([]))[:6] -%}
-          {%- set _ = out.append(f.dst ~ ':' ~ f.port ~ '(' ~ ((_nc.state_text | default({}))[f.state] | default(f.state)) ~ ')') -%}
-          {%- endfor -%}
-          {{ out | join('、') }}
-        _detail: >-
-          {%- if _probes == 0 -%}
-          {{ item.note | default('未探测（跳过）') }}
-          {%- elif _bad > 0 -%}
-          {{ _bad }}/{{ _probes }} 条路径不通：{{ _fail_pairs }}{{ (' 等 ' ~ _bad ~ ' 条') if _bad > 6 else '' }}{{ ('  ← ' ~ item.note) if (item.note | default('') | length) > 0 else '' }}
-          {%- elif (item.proto | lower) == 'udp' and _silent >= _probes -%}
-          {{ _probes }} 条 UDP 探测全部无应答：UDP 无握手，无法据此判断通断（至少没收到 ICMP 拒绝），需要时在对端抓包或用应用侧自检确认{{ ('  ← ' ~ item.note) if (item.note | default('') | length) > 0 else '' }}
-          {%- else -%}
-          {{ _probes }} 条路径全部可达（监听 {{ _open }}，可达但未监听 {{ _refused }}）{{ ('，UDP 无应答 ' ~ _silent ~ ' 条（无握手，不判失败）') if _silent > 0 else '' }}{{ ('  ← ' ~ item.note) if (item.note | default('') | length) > 0 else '' }}
-          {%- endif -%}
-        _f: >-
-          {{ {
-            'level': ('info' if _probes == 0
-                      else ('fail' if (_bad > 0 and (item.required | default(true) | bool))
-                            else ('warn' if _bad > 0 else 'ok'))),
-            'item': '端口 ' ~ item.app ~ '（' ~ (item.proto | upper) ~ ((' ' ~ item.ports_spec) if (item.ports_spec | default('') | length) > 0 else '') ~ '）',
-            'detail': _detail
-          } }}
-
-    - name: "判定 | 未配置目标的规则（合并成一条，避免刷屏）"
-      ansible.builtin.set_fact:
-        _cf: >-
-          {{ _cf + [{
-               'level': 'info',
-               'item': '未配置的目标',
-               'detail': '未探测：' ~ (_nc_skip | join('、')) ~
-                         '  ← 条件性端口（harbor / NFS / NTP / 外部组件 / LB），
-                         在 group_vars/all/vars.yml 的 netcheck_roles 里补上 hosts 才会探测'
-             }] }}
-      when: (_nc_skip | default([]) | length) > 0
-      vars:
-        _nc_skip: >-
-          {{ (_nc | default({})).rules | default([])
-             | selectattr('probes', 'eq', 0)
-             | selectattr('note', 'search', '没有配置地址')
-             | map(attribute='app') | unique | list }}
-
-    - name: "判定 | 判定口径（写进报告，交接时不用口头解释）"
-      ansible.builtin.set_fact:
-        _cf: >-
-          {{ _cf + [{
-               'level': 'info',
-               'item': '判定口径',
-               'detail': '收到 RST = 包到对端、路径与防火墙通（端口没启动属正常）；超时 = 被 DROP 或路由不通（真问题）；
-                         UDP 只做弱判定：有 ICMP unreachable 视为通，完全没回应不判失败。
-                         注意：防火墙用 REJECT 而非 DROP 时，表现同样是「可达但未监听」，需人工确认一次'
-             }] }}
 
     - name: 记录 netcheck 结论
       ansible.builtin.include_tasks: "{{ playbook_dir }}/lib/tasks/finding.yml"
       vars:
         finding_module: netcheck
-        finding_items: "{{ _cf }}"
+        finding_items: "{{ _nc_findings | default([]) }}"
 
     - name: 保存连通性事实
       ansible.builtin.set_fact:
@@ -217,7 +136,31 @@
     - name: 输出 fail 级结论
       ansible.builtin.debug:
         msg: "✗ {{ inventory_hostname }}: {{ item.item }} — {{ item.detail }}"
-      loop: "{{ _cf | selectattr('level', 'equalto', 'fail') | list }}"
+      loop: "{{ _nc_findings | default([]) | selectattr('level', 'equalto', 'fail') | list }}"
       loop_control:
         label: "{{ item.item }}"
-  when: _nc_enabled and _nc_has_rules
+
+  # 兜底：任何模板/取数错误都降级成一条 warn，不要让一台节点的异常把整份报告带走
+  # （之前一次 TypeError 让两个 play 全部中止，连 reports/ 都没生成）
+  rescue:
+    - name: "判定 | 探测流程未预期错误"
+      ansible.builtin.set_fact:
+        _nc_findings:
+          - level: warn
+            item: 连通性检查
+            detail: >-
+              探测流程出现未预期错误，本模块结论不完整（其他模块不受影响）。
+              错误：{{ ansible_failed_result.msg | default(ansible_failed_result | default('')) | string | truncate(300) }}
+              请把完整日志反馈给工具维护者：/root/k8s-prep/logs/
+
+    - name: 记录 netcheck 结论（降级）
+      ansible.builtin.include_tasks: "{{ playbook_dir }}/lib/tasks/finding.yml"
+      vars:
+        finding_module: netcheck
+        finding_items: "{{ _nc_findings }}"
+
+    - name: 提示降级
+      ansible.builtin.debug:
+        msg: "⚠ {{ inventory_hostname }}: 连通性检查降级为告警 — {{ _nc_findings[0].detail }}"
+
+  when: (_nc_enabled | bool) and (_nc_has_rules | bool)

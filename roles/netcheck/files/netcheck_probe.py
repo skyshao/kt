@@ -179,6 +179,109 @@ def run_probe(job, probe):
     return state, ms
 
 
+JUDGE_NOTE = (
+    "收到 RST = 包到对端、路径与防火墙通（端口没启动属正常）；"
+    "超时 = 被 DROP 或路由不通（真问题）；"
+    "UDP 只做弱判定：有 ICMP unreachable 视为通，完全没回应不判失败。"
+    "注意：防火墙用 REJECT 而非 DROP 时，表现同样是「可达但未监听」，需人工确认一次"
+)
+
+
+def rule_label(r):
+    """规则标题，例如『端口 etcd（TCP 2379-2380）』。"""
+    spec = r.get("ports_spec") or ""
+    return "端口 %s（%s%s）" % (r["app"], r["proto"].upper(), (" " + spec) if spec else "")
+
+
+def rule_level(r):
+    if r["probes"] == 0:
+        return "info"
+    if r["fail_total"] > 0:
+        # required 的规则不通就是阻塞项；按需开放的端口（harbor / nodePort / 外部组件）只告警
+        return "fail" if r["required"] else "warn"
+    return "ok"
+
+
+def rule_detail(r):
+    """把一条规则的探测结果写成一句人话。
+
+    这份文案直接进报告，交接时是要被逐行读的，所以宁可啰嗦。
+    """
+    probes = r["probes"]
+    bad = r["fail_total"]
+    counts = r["counts"] or {}
+    note = r.get("note") or ""
+    # 用两个空格 + ← 把「探针侧的补充说明」和「结论」分开，避免读成一件事
+    suffix = ("  ← " + note) if note else ""
+
+    if probes == 0:
+        return note or "未探测（跳过）"
+
+    if bad > 0:
+        pairs = "、".join(
+            "%s:%s(%s)" % (f["dst"], f["port"], STATE_TEXT.get(f["state"], f["state"]))
+            for f in (r["fail"] or [])[:6]
+        )
+        more = (" 等 %d 条" % bad) if bad > 6 else ""
+        return "%d/%d 条路径不通：%s%s%s" % (bad, probes, pairs, more, suffix)
+
+    # UDP 没有握手，全部无应答时不能报失败，只能说明「判不了」
+    if r["proto"] == "udp" and counts.get("silent", 0) >= probes:
+        return ("%d 条 UDP 探测全部无应答：UDP 无握手，无法据此判断通断（至少没收到 ICMP 拒绝），"
+                "需要时在对端抓包或用应用侧自检确认%s" % (probes, suffix))
+
+    text = "%d 条路径全部可达（监听 %d，可达但未监听 %d）" % (
+        probes, counts.get("open", 0), counts.get("refused", 0))
+    silent = counts.get("silent", 0)
+    if silent > 0:
+        text += "，UDP 无应答 %d 条（无握手，不判失败）" % silent
+    return text + suffix
+
+
+def build_findings(out_rules, elapsed):
+    """把探测结果编译成结论列表（level / item / detail）。
+
+    判定放在这里而不是 role 的 Jinja 里，是被 ansible 的模板语义逼出来的：
+    ansible-core < 2.19 默认非 native jinja2，`vars:` 里 `{{ ... | int }}` 这种
+    **标量**模板结果会变回 AnsibleUnsafeText 字符串（容器类型才保留），
+    于是 `{% if _probes == 0 %}` 恒假、`_bad > 0` 直接抛
+    『'>' not supported between instances of 'AnsibleUnsafeText' and 'int'』。
+    判定在 Python 里做，与 ansible 版本无关，也能离线单测。
+    """
+    findings = []
+
+    total = sum(r["probes"] for r in out_rules)
+    covered = len([r for r in out_rules if r["probes"] > 0])
+    findings.append({
+        "level": "info",
+        "item": "探测范围",
+        "detail": "本机发起 %d 条探测，覆盖 %d 条规则，耗时 %s 秒" % (total, covered, elapsed),
+    })
+
+    for r in out_rules:
+        findings.append({
+            "level": rule_level(r),
+            "item": rule_label(r),
+            "detail": rule_detail(r),
+        })
+
+    # 条件性端口（harbor / NFS / 外部组件 / LB）没配地址时逐条说一遍太吵，合并成一条
+    skipped = []
+    for r in out_rules:
+        if r["probes"] == 0 and "没有配置地址" in (r.get("note") or "") and r["app"] not in skipped:
+            skipped.append(r["app"])
+    if skipped:
+        findings.append({
+            "level": "info",
+            "item": "未配置的目标",
+            "detail": "未探测：%s  ← 条件性端口（harbor / NFS / NTP / 外部组件 / LB），"
+                      "在 group_vars/all/vars.yml 的 netcheck_roles 里补上 hosts 才会探测" % "、".join(skipped),
+        })
+
+    findings.append({"level": "info", "item": "判定口径", "detail": JUDGE_NOTE})
+    return findings
+
+
 def main():
     if len(sys.argv) < 2:
         sys.stderr.write("usage: netcheck_probe.py <base64-json>\n")
@@ -299,11 +402,13 @@ def main():
         result["fail"] = fails
         out_rules.append(result)
 
+    elapsed = round(time.time() - started, 2)
     payload = {
         "host": self_name,
         "self_ip": self_ip,
-        "elapsed": round(time.time() - started, 2),
+        "elapsed": elapsed,
         "rules": out_rules,
+        "findings": build_findings(out_rules, elapsed),
         "state_text": STATE_TEXT,
     }
     sys.stdout.write(json.dumps(payload, ensure_ascii=False))
