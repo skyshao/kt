@@ -35,6 +35,12 @@ EOF
 
 SUB="${1:-help}"
 shift || true
+
+# 帮助先出去：`vault -h` 只是想看用法，这时候控制机还没装 ansible 也不该拦
+case "$SUB" in
+  -h|--help|help) usage; exit 0 ;;
+esac
+
 command -v ansible-vault >/dev/null 2>&1 || die "未找到 ansible-vault，请先安装 ansible-core"
 
 mapfile -t VAULT_ARGS < <(vault_args)

@@ -120,7 +120,7 @@ all:
       hosts:
         bj-test-cpu-master01: {}
 
-    # 按卡型分组：便于 ./k8s-prep check -l gpu_ascend 单独核对，也方便台账按组配账号
+    # 按卡型分组：便于 ./k8s-prep check -g gpu_ascend 单独核对，也方便台账按组配账号
     gpu_nvidia:
       hosts: {}
     gpu_ascend:

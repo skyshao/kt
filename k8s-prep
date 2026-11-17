@@ -14,14 +14,16 @@
 set -Eeuo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")"
 source ./lib/common.sh
+source ./lib/usage.sh
 
 RAW_ARGS=("$@")
 
 # ---------------------------------------------------------------- 子命令前置分发
 # exec / cp / fetch / vault / backup 各自有一套选项（-g / -a / -m / -b ...），
-# 与主命令的通用选项（-l / -f / -e / -t / -v）同名不同义，必须原样转交给子脚本，
+# 与主命令的通用选项（-g / -f / -e / -t / -v）同名不同义，必须原样转交给子脚本，
 # 不能进主命令的通用解析。否则 `./k8s-prep exec -a 'ss -lntp'` 会在解析阶段
 # 直接被判成「未知选项 -a」，用户只能看到一句与真实原因无关的报错。
+# 这五条命令的 -h 也一并转交，各自打印自己的用法，不会出主帮助。
 if [[ -n "${1:-}" ]]; then
   case "$1" in
     exec|cp|fetch|vault|backup)
@@ -31,84 +33,6 @@ if [[ -n "${1:-}" ]]; then
       ;;
   esac
 fi
-
-usage() {
-  cat <<'EOF'
-用法: ./k8s-prep <命令> [选项]
-
-命令:
-  init                 首次初始化：生成 hosts.yml、加密登录台账、安装 collections
-  list [--long]        列出所有模块及其检查/配置能力
-  doctor               环境自检：ansible / resolvelib / collections / 清单 / 台账
-  check [模块...]      只读检查（默认跑全部 default 模块），结束后自动生成报告
-  apply <模块>...      应用配置（落盘前自动备份到 backup/<服务>/<主机>/<run_id>/）
-  report               单独生成汇总报告（需与 check/apply 同一次执行才有完整数据）
-  exec                 批量执行命令（检查、改状态、跑脚本）
-  cp                   批量分发文件到节点
-  fetch                批量从节点收集文件
-  vault <子命令>       登录台账：init / edit / view / status / names / check / rekey / encrypt / decrypt
-  backup <子命令>      备份管理：list / show / restore
-  ping                 连通性与凭据快速验证
-  syntax               仅做 playbook 语法校验
-
-模块（详见 ./k8s-prep list）:
-  connectivity  节点连通与登录台账       hosts      主机名与节点解析
-  time          时区与时间同步           datadisk   数据盘
-  datalayout    容器数据落位             deps       依赖包（只检查）
-  runtime       容器运行时               dns        DNS 解析
-  ports         端口占用与冲突
-
-通用选项:
-  -i, --inventory FILE     主机清单（默认 inventory/hosts.yml）
-  -g, --group TARGET       目标主机（默认全部主机）：
-                             组名    k8s_master          主机名  bj-test-node01
-                             通配    'bj-test-*'          全集    all
-                             排除    'all:!bj-test-ix-node01'
-                             交集    'k8s_master:&bj-test-cpu-*'
-  -f, --forks N            并发数（默认 ansible.cfg 的 50）
-  -e, --extra-vars K=V     追加变量（可重复）
-  -t, --tags TAGS          追加 tag
-      --no-report          check/apply 后不生成报告
-      --dry-run            演练模式（ansible --check，不改动任何节点）
-      --diff               显示文件差异
-      --list-hosts         只列出将影响的主机
-      --yes                通用高危确认（如数据落位切换）
-      --yes-wipe           数据盘初始化确认（datadisk apply 必需）
-      --force-reinit       允许 wipefs 清除已有签名（二次高危开关）
-      --strict             检查结果为 NO-GO 时直接失败（交接前用）
-  -v|-vv|-vvv              详细输出
-  -h, --help               本帮助
-
-子命令选项（与上面的通用选项互不通用，子命令必须写在最前面）:
-  exec / cp / fetch    -g 目标主机   -a 命令/参数   -m 模块/权限   -b 提权   --list-hosts
-                       （-g 取值写法同上；文件分发/收集见 ./k8s-prep exec -h）
-  vault / backup       各自的子命令，见 ./k8s-prep vault -h 、 ./k8s-prep backup -h
-      完整选项：./k8s-prep exec -h    ./k8s-prep cp -h    ./k8s-prep fetch -h
-
-Vault 口令（三选一，明文不落盘）:
-  1) 不设置 -> 交互询问一次，只存进程内存
-  2) export K8SPREP_VAULT_PASSWORD='xxx'
-  3) export K8SPREP_VAULT_PASS_FILE=/path/to/file   或   ./.vault_pass (chmod 600)
-
-Collections:
-  check 只用 builtin 模块，不装 collection 也能跑；
-  apply 的 time / datadisk / datalayout 需要 ansible.posix + community.general。
-  init 会先探测 ansible-core / resolvelib 版本组合（已知有不兼容的搭配），再调 galaxy。
-  内网或不让装包时，可先只建工程骨架：
-      K8SPREP_SKIP_GALAXY=1 ./k8s-prep init
-  环境状况一条命令看清：./k8s-prep doctor
-
-典型流程:
-  ./k8s-prep init
-  ./k8s-prep check                                  # 全量体检，出报告
-  ./k8s-prep apply time                             # 只下发时间同步
-  ./k8s-prep check datadisk -g bj-test-cpu-master01 # 先看单台磁盘现状
-  ./k8s-prep apply datadisk --yes-wipe              # 确认后初始化数据盘
-  ./k8s-prep apply datalayout --yes                 # 容器数据落到数据盘
-  ./k8s-prep exec -g all -a 'ss -lntp | head'       # 批量执行
-  ./k8s-prep cp ./local.conf /etc/foo.conf -g k8s_master
-EOF
-}
 
 # ---------------------------------------------------------------- 参数解析
 CMD_=""
@@ -127,6 +51,7 @@ YES=false
 YES_WIPE=false
 FORCE_REINIT=false
 VERBOSE=""
+HELP=false
 POSARGS=()
 
 while [[ $# -gt 0 ]]; do
@@ -161,8 +86,14 @@ while [[ $# -gt 0 ]]; do
     --yes)           YES=true; shift ;;
     --yes-wipe)      YES_WIPE=true; shift ;;
     --force-reinit)  FORCE_REINIT=true; shift ;;
+    --long)
+      # 只属于 list：./k8s-prep list --long
+      [[ "$CMD_" == "list" ]] || die "--long 只能跟在 list 后面：./k8s-prep list --long"
+      POSARGS+=("--long"); shift ;;
     -v|-vv|-vvv|-vvvv) VERBOSE="$1"; shift ;;
-    -h|--help)       usage; exit 0 ;;
+    # 帮助不当场打印：先记下来，等参数解析完再决定出哪一份。
+    # ./k8s-prep apply -h 此时 CMD_=apply，应该出 apply 的用法，而不是主帮助。
+    -h|--help)       HELP=true; shift ;;
     -*)              die "未知选项：$1（用 -h 查看帮助）
   若这是 exec / cp / fetch 的选项（-g 目标组、-a 命令、-m 模块），
   请把子命令写在最前面：./k8s-prep exec -a 'uptime' -g all
@@ -173,7 +104,27 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-[[ -n "$CMD_" ]] || { usage; exit 1; }
+# ---------------------------------------------------------------- 帮助
+# 规则：只有 ./k8s-prep -h（没给命令）出主帮助，其余一律出该命令自己的用法。
+# help [命令] 与 <命令> -h 等价。
+if $HELP || [[ "${CMD_}" == "help" ]]; then
+  if [[ "$CMD_" == "help" ]]; then
+    usage_cmd "${POSARGS[0]:-}"
+  else
+    usage_cmd "$CMD_"
+  fi
+  exit 0
+fi
+
+[[ -n "$CMD_" ]] || { usage_main; exit 1; }
+
+# 命令名先校验：写错一个字母不该等到装好 ansible、连上节点才发现
+case "$CMD_" in
+  init|list|doctor|check|apply|report|exec|cp|fetch|vault|backup|ping|syntax) ;;
+  *) die "没有这个命令：${CMD_}
+  全部命令：./k8s-prep -h
+  单个命令：./k8s-prep help <命令>" ;;
+esac
 K8SPREP_INVENTORY="$INVENTORY"
 export K8SPREP_INVENTORY
 
@@ -438,7 +389,7 @@ fi
 if [[ "$PREP_MODE" == "apply" ]]; then
   if [[ "$TAGS" == *datadisk* ]] && ! $YES_WIPE && ! $DRY_RUN; then
     die "apply datadisk 会格式化数据盘，必须加 --yes-wipe 确认。
-  建议先执行：./k8s-prep check datadisk -l <灰度主机>"
+  建议先执行：./k8s-prep check datadisk -g <灰度主机>"
   fi
   if [[ "$TAGS" == *datalayout* ]] && ! $YES && ! $DRY_RUN; then
     die "apply datalayout 会改变容器数据目录位置，必须加 --yes 确认。"
@@ -493,5 +444,5 @@ info "${PREP_MODE} 完成 ✓"
 dim "日志：${LOG_FILE}"
 dim "报告：reports/prep-report-${K8SPREP_RUN_ID}.md"
 if [[ "$PREP_MODE" == "apply" ]]; then
-  dim "备份：backup/<服务>/${K8SPREP_RUN_ID} 前的目录（按服务分目录，含 MANIFEST.txt）"
+  dim "备份：backup/<服务>/<主机>/${K8SPREP_RUN_ID}/（含 MANIFEST.txt，还原用 ./k8s-prep backup restore）"
 fi

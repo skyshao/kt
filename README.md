@@ -58,10 +58,19 @@ vault       台账：init / edit / view / names / check / rekey / encrypt / decr
 backup      list / show / restore
 ping        凭据连通性快速验证
 syntax      仅校验 playbook 语法
+help        帮助（等价于 ./k8s-prep -h）
 ```
 
-常用选项：`-l` 限定主机、`-f` 并发、`--dry-run` 演练、`--list-hosts` 只看清单、
+常用选项：`-g` 指定主机、`-f` 并发、`--dry-run` 演练、`--list-hosts` 只看清单、
 `--strict` 阻塞即失败、`--yes-wipe` 数据盘确认、`--yes` 通用高危确认。
+
+每个命令的选项不一样，用 `./k8s-prep <命令> -h` 看它自己的说明（`./k8s-prep -h` 才是总览）：
+
+```bash
+./k8s-prep apply -h     # apply 能改哪些模块、--yes-wipe/--force-reinit 什么时候要
+./k8s-prep check -h     # 当前模块清单、--strict 的语义、报告落在哪
+./k8s-prep exec -h      # 批量执行 + cp/fetch 的用法与区别
+```
 
 ## 模块
 

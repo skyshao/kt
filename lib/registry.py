@@ -11,12 +11,25 @@
 """
 import os
 import sys
+import unicodedata
 
 try:
     import yaml
 except ImportError:
     sys.stderr.write("需要 PyYAML（安装 ansible-core 时会自动装好）\n")
     sys.exit(2)
+
+
+def _dwidth(s):
+    """按终端显示宽度算长度：中文占两列。
+
+    %-22s 数的是字符数，中文标题会被补得过窄，整个表格错位。
+    """
+    return sum(2 if unicodedata.east_asian_width(ch) in ("W", "F") else 1 for ch in s)
+
+
+def _pad(s, width):
+    return s + " " * max(0, width - _dwidth(s))
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 REGISTRY = os.path.join(ROOT, "modules", "registry.yml")
@@ -70,19 +83,19 @@ def main(argv):
 
     if cmd == "list":
         long_fmt = "--long" in args
-        print("%-14s %-22s %-6s %-6s %-6s %s" % ("模块", "名称", "检查", "配置", "默认", "风险"))
-        print("-" * 92)
+        widths = (14, 26, 6, 6, 6)
+        print("  ".join(_pad(h, w) for h, w in zip(("模块", "名称", "检查", "配置", "默认"), widths)) + "  风险")
+        print("-" * 82)
         for m in mods:
-            print("%-14s %-22s %-6s %-6s %-6s %s" % (
+            print("  ".join(_pad(v, w) for v, w in zip((
                 m.get("name", ""),
                 m.get("title", ""),
                 "yes" if m.get("check") else "-",
                 "yes" if m.get("apply") else "-",
                 "yes" if m.get("default") else "-",
-                m.get("risk", "low"),
-            ))
+            ), widths)) + "  " + m.get("risk", "low"))
             if long_fmt and m.get("summary"):
-                print("               %s" % m["summary"])
+                print(" " * 16 + m["summary"])
         return 0
 
     sys.stderr.write("未知子命令：%s\n" % cmd)
