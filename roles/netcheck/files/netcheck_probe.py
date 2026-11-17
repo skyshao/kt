@@ -28,6 +28,7 @@ import errno
 import ipaddress
 import json
 import socket
+import subprocess
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -204,6 +205,69 @@ def is_ip(text):
         return False
 
 
+def local_ipv4():
+    """本机 IPv4 地址表 [(地址, 前缀长度, 网卡)]。
+
+    只用来做两件事：核对清单里给这台机器写的地址是不是本机真有的地址，以及判断探测目标
+    是否落在本机某个网段内。都用只读命令，不改任何配置。
+    """
+    out = []
+    try:
+        txt = subprocess.check_output(
+            ["ip", "-4", "-o", "addr", "show"], stderr=subprocess.DEVNULL
+        ).decode("utf-8", "replace")
+    except (OSError, subprocess.SubprocessError):
+        txt = ""
+    for line in txt.splitlines():
+        parts = line.split()
+        if "inet" not in parts:
+            continue
+        cidr = parts[parts.index("inet") + 1]
+        iface = parts[parts.index("scope") + 2] if "scope" in parts else "?"
+        try:
+            net = ipaddress.ip_interface(cidr)
+        except ValueError:
+            continue
+        out.append((str(net.ip), net.network.prefixlen, iface))
+    if not out:
+        # 没有 ip 命令（极简镜像）时退回主机名解析，至少能给个大概
+        try:
+            for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+                out.append((info[4][0], 32, "?"))
+        except OSError:
+            pass
+    return out
+
+
+def default_gateway():
+    """默认网关地址，取不到返回空串。"""
+    try:
+        txt = subprocess.check_output(
+            ["ip", "-4", "route", "show", "default"], stderr=subprocess.DEVNULL
+        ).decode("utf-8", "replace")
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    parts = txt.split()
+    return parts[parts.index("via") + 1] if "via" in parts else ""
+
+
+def in_local_subnet(ip, locals_):
+    """目标 IP 是否落在本机某个网段内（同网段才是二层直连，跨网段得看中间设备）。"""
+    if not is_ip(ip):
+        return True  # 不是 IP 就无从判断，别乱加提示
+    try:
+        addr = ipaddress.ip_address(str(ip))
+    except ValueError:
+        return True
+    for lip, plen, _iface in locals_:
+        try:
+            if addr in ipaddress.ip_network("%s/%d" % (lip, plen), strict=False):
+                return True
+        except ValueError:
+            continue
+    return False
+
+
 def rule_label(r):
     """规则标题，例如『端口 etcd（TCP 2379-2380）』。"""
     spec = r.get("ports_spec") or ""
@@ -261,7 +325,7 @@ def rule_detail(r):
     return text + suffix
 
 
-def build_findings(out_rules, elapsed, targets=None, self_name=""):
+def build_findings(out_rules, elapsed, targets=None, self_name="", locals_=None, self_ip=""):
     """把探测结果编译成结论列表（level / item / detail）。
 
     判定放在这里而不是 role 的 Jinja 里，是被 ansible 的模板语义逼出来的：
@@ -272,13 +336,47 @@ def build_findings(out_rules, elapsed, targets=None, self_name=""):
     判定在 Python 里做，与 ansible 版本无关，也能离线单测。
 
     targets: [(对端主机名, 实际探测用的地址)]，只含对端，不含本机。
+    locals_: [(本机地址, 前缀, 网卡)]，用于核对清单地址与判断目标是否同网段。
     """
     findings = []
+    locals_ = locals_ or []
+    local_ips = [ip for ip, _p, _i in locals_]
+    gw = default_gateway()
 
-    # 把「到底拨的是哪个地址」写进报告。现场最常见的误判是：节点之间用业务网互通，
+    # 清单里给这台机器写的地址，本机根本没有 —— 这时每条规则都只会超时，
+    # 结论「全阻塞」是地址填错造成的假象，不是网络问题。现场最常见的就这一类：
+    # 把 hosts.yml.example 里的 10.0.0.x 示例值直接抄进了自己的清单。
+    self_mismatch = bool(self_ip) and is_ip(self_ip) and local_ips and self_ip not in local_ips
+    any_fail = any(r["fail_total"] > 0 for r in out_rules)
+    if self_mismatch:
+        real = "、".join("%s/%d(%s)" % (ip, plen, ifc) for ip, plen, ifc in locals_[:6])
+        findings.append({
+            "level": "fail" if any_fail else "warn",
+            "item": "清单地址与本机不符",
+            "detail": (
+                "清单里给 %s 写的是 %s，但本机实际的 IPv4 地址是：%s。"
+                "用不存在的地址探测没有任何意义 —— 每条规则都会超时，看着像「网络全不通」，"
+                "其实是地址错了（常见于直接抄了 hosts.yml.example 里的 10.0.0.x 示例值）。"
+                "修法：① inventory/hosts.yml 里把该主机的 ansible_host 改成上面这些真实地址"
+                "（先 `./k8s-prep exec -g all -a 'hostname -I'` 把各机真实地址抄下来）；"
+                "② 或给主机加 netcheck_addr 指定节点互通用的网卡地址；"
+                "③ 临时验证可加 -e netcheck_addr_source=auto，改用各机默认路由地址探测。"
+                "（若这个地址是 NAT / 浮动地址，且规则实际都可达，可忽略本条）"
+                % (self_name or "本机", self_ip, real)
+            ),
+        })
+
+    # 把「到底拨的是哪个地址」写进报告。现场次常见的误判是：节点之间用业务网互通，
     # 而 ansible_host 写的是管理网 / NAT 地址，于是每条规则都超时，看着像"全阻塞"。
     if targets:
-        items = ["%s=%s" % (n, ip) for n, ip in targets]
+        items = []
+        offnet = 0
+        for n, ip in targets:
+            if not in_local_subnet(ip, locals_):
+                offnet += 1
+                items.append("%s=%s（不在本机网段%s）" % (n, ip, ("，经网关 " + gw) if gw else ""))
+            else:
+                items.append("%s=%s" % (n, ip))
         findings.append({
             "level": "info",
             "item": "探测目标",
@@ -295,6 +393,16 @@ def build_findings(out_rules, elapsed, targets=None, self_name=""):
                           "节点之间若没有 /etc/hosts 或 DNS 记录，会全部『地址解析失败』。"
                           "修法：在 inventory/hosts.yml 里给这些主机补 ansible_host"
                           "（节点互通用的那个 IP）" % "、".join(named),
+            })
+        # 跨网段本身不是错（L3 组网很常见），但整批目标都跨网段、且一条都不通时，
+        # 更可能是地址填错而不是策略问题 —— 提一句让人先去核对网卡，别一上来就查防火墙
+        if offnet and offnet == len(targets) and any_fail:
+            findings.append({
+                "level": "warn",
+                "item": "目标全部跨网段",
+                "detail": "全部 %d 个目标都不在本机任何网段内%s。跨网段组网是允许的，"
+                          "但一条都不通时先核对地址是否正确（对照对端 ip -4 addr），"
+                          "再查中间设备策略" % (len(targets), ("，统一经网关 " + gw) if gw else ""),
             })
 
     total = sum(r["probes"] for r in out_rules)
@@ -393,7 +501,12 @@ def main():
             if ip not in [d[1] for d in dsts]:
                 dsts.append((name, ip))
         if not dsts:
-            result["note"] = "访问目标「%s」没有配置地址（跳过）" % dst_role
+            # 「只含本机」和「根本没配」要分开说：前者是正常的（自身不探自己），
+            # 后者是现场漏配了角色地址，混在一句话里会让人以为自己去填了却没生效
+            if roles.get(dst_role):
+                result["note"] = "访问目标「%s」只包含本机，自身不探测自己（跳过）" % dst_role
+            else:
+                result["note"] = "访问目标「%s」没有配置地址（跳过）" % dst_role
             out_rules.append(result)
             continue
 
@@ -450,15 +563,18 @@ def main():
         out_rules.append(result)
 
     elapsed = round(time.time() - started, 2)
+    locals_ = local_ipv4()
     targets = [(name, ip) for name, ip in addr.items()
                if name != self_name and ip != self_ip]
     payload = {
         "host": self_name,
         "self_ip": self_ip,
+        "local_addrs": [[ip, plen, ifc] for ip, plen, ifc in locals_],
         "elapsed": elapsed,
         "targets": targets,
         "rules": out_rules,
-        "findings": build_findings(out_rules, elapsed, targets=targets, self_name=self_name),
+        "findings": build_findings(out_rules, elapsed, targets=targets,
+                                   self_name=self_name, locals_=locals_, self_ip=self_ip),
         "state_text": STATE_TEXT,
     }
     sys.stdout.write(json.dumps(payload, ensure_ascii=False))

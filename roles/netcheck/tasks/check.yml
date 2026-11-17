@@ -54,9 +54,16 @@
 # ---------------------------------------------------------------- 采集
 - name: 采集与判定
   block:
+    # netcheck_addr_source=auto 时用各机的默认路由地址探测，绕开「清单里抄了示例 IP」这类错位。
+    # 需要每台节点自己的网络事实，所以先在各机本地 setup（只读，不建连、不改配置）。
+    - name: "采集 | 读取本机网络事实（auto 地址模式需要）"
+      ansible.builtin.setup:
+        gather_subset: ["network"]
+      when: (netcheck_addr_source | default('inventory')) == 'auto'
+
     # 探测地址优先取 netcheck_addr（节点之间真正互通的那张网），其次 ansible_host（控制机连的
     # 那个地址，可能是管理网或 NAT 后的地址 —— 用它探测会全线超时，看着像"全阻塞"），最后主机名
-    - name: "采集 | 组装全量节点地址表（netcheck_addr > ansible_host > 主机名）"
+    - name: "采集 | 地址表 | 基础（netcheck_addr > ansible_host > 主机名）"
       ansible.builtin.set_fact:
         _nc_addr: >-
           {{ (_nc_addr | default({}))
@@ -64,6 +71,18 @@
                                 | default(hostvars[item]['ansible_host']
                                           | default(item, true), true)) }) }}
       loop: "{{ groups['all'] | default([]) }}"
+
+    - name: "采集 | 地址表 | auto 模式改用各机默认路由地址"
+      ansible.builtin.set_fact:
+        _nc_addr: >-
+          {{ (_nc_addr | default({}))
+             | combine({ item: hostvars[item]['ansible_default_ipv4']['address'] }) }}
+      loop: "{{ groups['all'] | default([]) }}"
+      when:
+        - (netcheck_addr_source | default('inventory')) == 'auto'
+        - hostvars[item]['ansible_default_ipv4'] is defined
+        # 清单里显式写了 netcheck_addr 的，仍然以它为准
+        - (hostvars[item]['netcheck_addr'] | default('', true) | string) in ['', 'auto']
 
     - name: "采集 | 解析角色 → 目标列表（组内主机 + 现场追加的 IP/VIP）"
       ansible.builtin.set_fact:

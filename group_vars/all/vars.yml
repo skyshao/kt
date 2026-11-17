@@ -189,6 +189,13 @@ netcheck_threads: 64             # 每台节点并发探测数
 netcheck_max_ports_per_rule: 4   # 端口区间超过这个数就等距抽样（NodePort 两万多个不能全扫）
 netcheck_mesh_limit: 40          # 节点数超过这个值只验「每台 → 控制面」，不再全互联
 
+# 探测地址从哪来。两种取值：
+#   inventory  按主机取 netcheck_addr > ansible_host > 主机名（默认，地址写错就按错地址探）
+#   auto       用每台节点自己的「默认路由网卡地址」（先在各机本地 setup 取网络事实）
+# 现场如果清单里抄的是 hosts.yml.example 的示例 IP，netcheck 会在报告里直接指出
+# 「清单地址与本机不符」，那时要么改清单，要么临时 -e netcheck_addr_source=auto 验证一次。
+netcheck_addr_source: inventory
+
 # 端口表里的「访问源/访问目标」写的是角色名，这里把角色映射到清单里的组或具体地址。
 # 条件性目标（harbor / nfs / ntp / 外部组件 / LB）默认留空 —— 现场用了哪个就填哪个，
 # 没填的规则会以「未配置的目标」提示一次，不会误报为不通。
