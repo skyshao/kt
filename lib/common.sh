@@ -11,7 +11,7 @@ export K8SPREP_ROOT
 
 # 版本与提交号：现场排查第一件事是确认「跑的是哪份代码」。
 # 之前踩过：控制机上的工作区停在旧提交，报的是早已修掉的错误，双方对着不同代码讨论。
-K8SPREP_VERSION="1.3.6"
+K8SPREP_VERSION="1.3.7"
 K8SPREP_REV=""
 k8s_prep_rev() {
   if [[ -z "${K8SPREP_REV}" ]]; then
