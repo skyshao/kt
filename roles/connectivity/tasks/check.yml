@@ -121,7 +121,7 @@
            'level': ('warn' if (probe['var_free_gb'] | default(0) | int) < 20 else 'ok'),
            'item': '/var 剩余空间',
            'detail': (probe['var_free_gb'] | default('?')) ~ ' GB（根分区 ' ~ (probe['root_total_gb'] | default('?')) ~ 'G，文件系统 ' ~ (probe['root_fs'] | default('?')) ~ '）'
-                     ~ ('  ← 建议 ≥20G，或把容器数据落到数据盘（见 datalayout 模块）'
+                     ~ ('  ← 建议 ≥20G，否则镜像与 kubelet 数据会把 /var 写满'
                         if (probe['var_free_gb'] | default(0) | int) < 20 else '')
          }] }}
 

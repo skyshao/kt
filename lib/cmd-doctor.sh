@@ -2,9 +2,9 @@
 # ============================================================================
 # 环境自检：把「这台控制机能不能跑 k8s-prep」一次性说清。
 #
-# 为什么需要：现场九成的卡点都不是 playbook 写错，而是环境不对——
-# ansible-core / resolvelib 版本组合、collection 没装、清单或台账没生成、
-# 密码登录被 sshd 关掉。这些用一条命令查完，比让人去读堆栈快得多。
+# 为什么需要：现场九成的卡点不是 playbook 写错，而是环境不对——
+# ansible-core 没装或版本过低、清单或台账没生成、密码登录缺 sshpass。
+# 一条命令查完，比让人去读堆栈快得多。
 #
 # 只读：不解密台账、不改任何文件。
 # ============================================================================
@@ -14,7 +14,6 @@ source ./lib/common.sh
 
 BAD=0
 GOOD=0
-MISS_COLL=""
 ok()   { printf '  %s✓%s %s\n' "$C_GRN" "$C_OFF" "$*"; GOOD=$((GOOD + 1)); }
 ng()   { printf '  %s✗%s %s\n' "$C_RED" "$C_OFF" "$*"; BAD=$((BAD + 1)); }
 wt()   { printf '  %s!%s %s\n' "$C_YEL" "$C_OFF" "$*"; }
@@ -58,7 +57,7 @@ else
 fi
 
 # ---------------------------------------------------------------- 1. 基础工具
-printf '\n%s[1/5] 基础工具%s\n' "$C_BLU" "$C_OFF"
+printf '\n%s[1/4] 基础工具%s\n' "$C_BLU" "$C_OFF"
 if command -v python3 >/dev/null 2>&1; then
   ok "python3 $(python3 -V 2>&1 | awk '{print $2}')（模块注册表解析用）"
 else
@@ -83,29 +82,13 @@ fi
 
 if command -v ansible-playbook >/dev/null 2>&1; then
   _core="$(ansible_core_version)"
-  _res="$(resolvelib_version)"
   ok "ansible-playbook：$(command -v ansible-playbook)"
-  note "ansible-core ${_core:-未知}    resolvelib ${_res:-未安装}"
+  note "ansible-core ${_core:-未知}"
   if _apy="$(ansible_python)"; then
     note "ansible 使用的解释器：${_apy}"
   else
-    wt "找不到能 import ansible 的 python —— 集合检查会退化成按 collection 名判断"
-    note "常见于 pipx / pip --user 装到别的版本，不影响 ansible-playbook 运行"
+    wt "找不到能 import ansible 的 python —— 常见于 pipx / pip --user 装到别的版本，不影响 ansible-playbook 运行"
   fi
-  # 同名包被两处安装覆盖时，只看版本号会得出错误结论（现场真实踩过：
-  # 探测说 resolvelib 0.8.1，报错却是 1.1 才有的 identifier），所以把文件路径也打出来。
-  _gpy="$(galaxy_python 2>/dev/null || echo '未知')"
-  note "ansible-galaxy 解释器：${_gpy}"
-  _rprobe="$(resolvelib_probe)"
-  if [[ -n "${_rprobe}" ]]; then
-    note "resolvelib 实际加载：${_rprobe%%$'\t'*}  ${_rprobe#*$'\t'}"
-  fi
-  if [[ -n "${_core}" && -n "${_res}" ]] \
-     && _ver_ge "${_res}" 1.1 && ! _ver_ge "${_core}" 2.18; then
-    wt "ansible-core < 2.18 配 resolvelib >= 1.1：ansible-galaxy 会报 find_matches() 错误"
-    note "修法：pip3 install 'resolvelib>=0.5.3,<1.1'  或  pip3 install -U 'ansible-core>=2.18'"
-  fi
-  _core_major="$(printf '%s' "${_core:-0}" | cut -d. -f1-2)"
   if [[ -n "${_core}" ]] && ! _ver_ge "${_core}" 2.15; then
     wt "ansible-core ${_core} 低于要求的 2.15（部分模块参数不兼容）"
   fi
@@ -115,35 +98,8 @@ else
   note "RHEL/openEuler：python3 -m pip install 'ansible-core>=2.15'"
 fi
 
-# ---------------------------------------------------------------- 2. collections
-printf '\n%s[2/5] Ansible Collections（只有 apply datadisk / datalayout 需要）%s\n' "$C_BLU" "$C_OFF"
-_rc=0
-_st="$(collection_modules_status ${K8SPREP_APPLY_MODULES})" || _rc=$?
-if ((_rc == 2)); then
-  wt "无法判定：python3 里 import ansible 失败（ansible 可能装在别的解释器或虚拟环境里）"
-  note "手动确认：ansible-galaxy collection list | grep -E 'ansible\\.posix|community\\.general'"
-  note "或直接用 ansible-playbook 所在解释器：head -1 \$(command -v ansible-playbook)"
-else
-  while IFS=$'\t' read -r _m _flag; do
-    [[ -n "${_m}" ]] || continue
-    if [[ "${_flag}" == "1" ]]; then
-      ok "${_m}"
-    else
-      wt "缺 ${_m}"
-      MISS_COLL="${MISS_COLL} ${_m}"
-    fi
-  done <<< "${_st}"
-  MISS_COLL="${MISS_COLL# }"
-  if [[ -z "${MISS_COLL}" ]]; then
-    ok "apply 所需模块齐全"
-  else
-    collections_hint "${MISS_COLL}"
-    note "注意：check 不依赖这些模块，现在就可以先跑 ./k8s-prep check"
-  fi
-fi
-
-# ---------------------------------------------------------------- 3. 清单
-printf '\n%s[3/5] 主机清单%s\n' "$C_BLU" "$C_OFF"
+# ---------------------------------------------------------------- 2. 清单
+printf '\n%s[2/4] 主机清单%s\n' "$C_BLU" "$C_OFF"
 if [[ -f "${K8SPREP_INVENTORY}" ]]; then
   _n="$(grep -cE '^\s+ansible_host:' "${K8SPREP_INVENTORY}" 2>/dev/null || true)"
   ok "清单存在：${K8SPREP_INVENTORY}"
@@ -151,18 +107,28 @@ if [[ -f "${K8SPREP_INVENTORY}" ]]; then
   # 只写在 children 的组里、没写 ansible_host 的主机 —— 这些名字在 Ansible 眼里是真实主机，
   # hosts: all 的 play 会去连它们，netcheck 也会把它们当探测目标。现场踩过：换了机器名却
   # 没清空示例的 worker 名单，结果每条端口规则都挂着十来条「地址解析失败」，看着像全阻塞。
+  # 清单可以把主机直接写在组下面（最小写法），所以要把各处的字段合并后再判。
   _ghost="$(python3 -c '
 import sys, yaml
 d = yaml.safe_load(open(sys.argv[1], encoding="utf-8")) or {}
-allv = d.get("all") or {}
-decl = allv.get("hosts") or {}
-names = set(decl)
-for _g, _v in (allv.get("children") or {}).items():
-    names |= set((_v or {}).get("hosts") or {})
-ghost = [h for h in names
-         if not ((decl.get(h) or {}).get("ansible_host")
-                 or (decl.get(h) or {}).get("netcheck_addr"))]
-print(" ".join(sorted(ghost)))
+vars_of = {}
+
+def walk(node):
+    if not isinstance(node, dict):
+        return
+    for h, v in (node.get("hosts") or {}).items():
+        cur = vars_of.setdefault(h, {})
+        if isinstance(v, dict):
+            cur.update(v)
+    for sub in (node.get("children") or {}).values():
+        walk(sub)
+
+for node in d.values():
+    walk(node)
+
+ghost = sorted(h for h, v in vars_of.items()
+               if not (v.get("ansible_host") or v.get("netcheck_addr")))
+print(" ".join(ghost))
 ' "${K8SPREP_INVENTORY}" 2>/dev/null || true)"
   if [[ -n "${_ghost}" ]]; then
     wt "有 $(wc -w <<<"${_ghost}") 台主机只出现在组里、没写 ansible_host："
@@ -170,7 +136,7 @@ print(" ".join(sorted(ghost)))
     note "这些名字会被 check 当成探测目标（报「清单主机无法解析」），hosts: all 的 play 也会去连 → 补 ansible_host，或从组里删掉"
   fi
   if [[ "${K8SPREP_INVENTORY}" == *'.example' ]]; then
-    wt "当前用的是 .example 模板（10.0.0.x 手册地址），现场要改成实际地址"
+    wt "当前用的是 .example 模板（示例地址），现场要改成实际地址"
     note "cp inventory/hosts.yml.example inventory/hosts.yml 然后编辑"
   fi
 else
@@ -178,8 +144,8 @@ else
   note "执行 ./k8s-prep init 生成，或按现场手工创建"
 fi
 
-# ---------------------------------------------------------------- 4. 登录台账
-printf '\n%s[4/5] 加密登录台账%s\n' "$C_BLU" "$C_OFF"
+# ---------------------------------------------------------------- 3. 登录台账
+printf '\n%s[3/4] 加密登录台账%s\n' "$C_BLU" "$C_OFF"
 if [[ -f "${K8SPREP_VAULT_FILE}" ]]; then
   if head -n 1 "${K8SPREP_VAULT_FILE}" | grep -q '^\$ANSIBLE_VAULT;'; then
     ok "台账已加密：${K8SPREP_VAULT_FILE}"
@@ -226,8 +192,8 @@ else
   note "执行 ./k8s-prep vault init 生成，再 ./k8s-prep vault edit 填现场凭据"
 fi
 
-# ---------------------------------------------------------------- 5. 目录
-printf '\n%s[5/5] 输出目录%s\n' "$C_BLU" "$C_OFF"
+# ---------------------------------------------------------------- 4. 目录
+printf '\n%s[4/4] 输出目录%s\n' "$C_BLU" "$C_OFF"
 for _d in logs reports backup; do
   _p="${K8SPREP_ROOT}/${_d}"
   if mkdir -p "${_p}" 2>/dev/null && [[ -w "${_p}" ]]; then
@@ -285,8 +251,6 @@ else
   warn "发现 ${BAD} 项阻塞，按上面的提示修完再继续"
   if [[ -n "${_stale}" ]]; then
     note "先更新剧本再跑 check：git reset --hard origin/main"
-  elif [[ -n "${MISS_COLL}" ]]; then
-    note "只跑 check 的话可以先跳过 collection 问题：./k8s-prep check"
   fi
 fi
 

@@ -13,11 +13,11 @@ usage() {
   cat <<'EOF'
 用法: ./k8s-prep backup <子命令>
 
-  list                     列出已备份的服务、涉及主机数与最近一次 run
-  show <服务> [run_id]      列出某服务某次备份的文件清单
-  restore <服务> [run_id]   把备份推回原路径（默认只预览，加 --yes 才执行）
-
-  --hosts PATTERN          只恢复部分主机（restore 时可用，如 '10.0.0.5*'）
+参数:
+  list                     列出已备份的服务、主机数与最近 run
+  show <服务> [run_id]      列出某次备份的文件
+  restore <服务> [run_id]   推回原路径（默认只预览）
+  --hosts PATTERN          只恢复部分主机
   --yes                    确认执行 restore
 
 示例:

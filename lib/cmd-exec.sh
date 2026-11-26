@@ -9,43 +9,26 @@ source ./lib/common.sh
 
 usage() {
   cat <<'EOF'
-用法: ./k8s-prep exec -a "命令" [选项]        或  ./k8s-prep exec "命令"
+用法: ./k8s-prep exec -a "命令" [参数]
+      ./k8s-prep exec "命令"
 
-  -g, --group TARGET   目标主机（默认 all）：
-                         k8s_master                  组
-                         bj-test-node01              单机
-                         'bj-test-*'                 通配
-                         'all:!bj-test-ix-node01'    排除
-                         'k8s_master:&bj-test-cpu-*' 交集
-  -a, --args ARGS      要执行的命令（shell 模块）
-  -m, --module MODULE  改用其它模块：shell / command / ping / setup / systemd / service / stat
-  -f, --forks N        并发数（默认 50）
-  -b, --become         提权执行（sudo）
-      --i-know         允许执行高危命令（mkfs/wipefs/rm -rf/reboot 等）
-      --list-hosts     只列出目标主机，不执行
-  -v|-vv|-vvv          详细输出
+参数:
+  -g, --group TARGET     目标主机：组名 / 主机名 / 'bj-test-*' / all
+                         排除 'all:!bj-test-ix-node01'，交集 'k8s_master:&bj-test-cpu-*'
+  -a, --args ARGS        要执行的命令（shell 模块）
+  -m, --module MODULE    改用其它模块：shell / command / ping / setup / systemd / service / stat
+  -f, --forks N          并发数
+  -b, --become           sudo 提权
+      --i-know           允许执行高危命令（mkfs / wipefs / rm -rf / reboot 等）
+      --list-hosts       只列出目标主机
+  -v|-vv|-vvv            详细输出
 
 示例:
   ./k8s-prep exec -g all -a 'uptime'
   ./k8s-prep exec -g k8s_worker -a 'ss -lntp' -f 30
-  ./k8s-prep exec -g 'k8s_master:&bj-test-cpu-master01' -a 'uptime'
   ./k8s-prep exec -g all -m systemd -a 'name=chronyd state=restarted' -b
 
-拷贝 / 收集文件（exec 只负责跑命令；传文件用 cp / fetch，别用 -m copy 手拼参数）:
-  ./k8s-prep cp ./local.conf /etc/foo.conf -g k8s_master -b
-        分发：控制机的 ./local.conf 覆盖到节点 /etc/foo.conf
-        写 /etc 这类目录要 -b（提权）；加 --backup 会先在远端留 .bak
-  ./k8s-prep cp ./local.conf /tmp/x.conf -g all -m 0644 -o root
-        可指定远端权限（-m）与属主（-o）；源路径是目录时结尾要带 /
-  ./k8s-prep cp ./conf/ /etc/app/ -g all -b
-        目录递归分发（ansible copy 的目录语义）
-  ./k8s-prep fetch /etc/containerd/config.toml -g all -b
-        收集：默认落到 reports/fetched/<run_id>/<主机名>/，与 backup/ 分开
-  ./k8s-prep fetch /var/log/messages ./reports/logs -g bj-test-node01
-        可指定本地目录；加 --flat 让所有主机的文件平铺到一层
-  三者区别：
-    cp/fetch  只传文件，不留控制机侧备份，适合临时取材料/铺小文件
-    apply     改配置的正规路径，改前自动把原样文件备份进 backup/<服务>/<主机>/<run_id>/
+传文件用 cp / fetch（./k8s-prep cp -h）
 EOF
 }
 
@@ -77,7 +60,7 @@ done
 if [[ "$MODULE" == "shell" || "$MODULE" == "command" ]] && ! $I_KNOW; then
   if printf '%s' "$ARGS" | grep -Eq '(mkfs|wipefs|dd[[:space:]]+if=|rm[[:space:]]+-[a-zA-Z]*[rf]|reboot|shutdown|poweroff|init[[:space:]]+0|>[[:space:]]*/dev/(sd|nvme|vd)|chmod[[:space:]]+-R[[:space:]]+777)'; then
     die "检测到高危命令，拒绝批量执行。
-  确认无误请追加 --i-know；涉及磁盘的操作请优先走：./k8s-prep apply datadisk --yes-wipe"
+  确认无误请追加 --i-know（这类命令本工具不会代做，请确认目标主机与影响面）"
   fi
 fi
 

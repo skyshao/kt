@@ -47,9 +47,6 @@ DIFF=false
 LIST_HOSTS=false
 NO_REPORT=false
 STRICT=false
-YES=false
-YES_WIPE=false
-FORCE_REINIT=false
 VERBOSE=""
 HELP=false
 POSARGS=()
@@ -83,9 +80,6 @@ while [[ $# -gt 0 ]]; do
     --diff)          DIFF=true; shift ;;
     --list-hosts)    LIST_HOSTS=true; shift ;;
     --strict)        STRICT=true; shift ;;
-    --yes)           YES=true; shift ;;
-    --yes-wipe)      YES_WIPE=true; shift ;;
-    --force-reinit)  FORCE_REINIT=true; shift ;;
     --long)
       # 只属于 list：./k8s-prep list --long
       [[ "$CMD_" == "list" ]] || die "--long 只能跟在 list 后面：./k8s-prep list --long"
@@ -107,6 +101,10 @@ done
 # ---------------------------------------------------------------- 帮助
 # 规则：只有 ./k8s-prep -h（没给命令）出主帮助，其余一律出该命令自己的用法。
 # help [命令] 与 <命令> -h 等价。
+# 先打一行版本：现场排查第一件事是确认跑的是哪份代码。
+if $HELP || [[ "${CMD_}" == "help" ]] || [[ -z "$CMD_" ]]; then
+  k8s_prep_banner
+fi
 if $HELP || [[ "${CMD_}" == "help" ]]; then
   if [[ "$CMD_" == "help" ]]; then
     usage_cmd "${POSARGS[0]:-}"
@@ -150,15 +148,15 @@ if [[ "$CMD_" == "doctor" ]]; then
 fi
 
 # ---------------------------------------------------------------- init
-# 刻意放在 require_ansible 之前：先把清单和加密台账生成出来（这两步只依赖 python3），
-# 再去动 collections。这样即使 ansible 装得不对，工程骨架也已经就位，修好环境直接 check。
+# 放在 require_ansible 之前：先建清单与加密台账（只依赖 python3 + ansible-vault），
+# 即使 ansible 装得不对，工程骨架也已就位，修好环境直接 check。
 if [[ "$CMD_" == "init" ]]; then
   require_python
   prepare_dirs
   step "初始化 k8s-prep 工程"
   if [[ ! -f inventory/hosts.yml ]]; then
     cp inventory/hosts.yml.example inventory/hosts.yml
-    info "已生成 inventory/hosts.yml —— 请先按现场填写 IP / 分组 / 数据盘设备"
+    info "已生成 inventory/hosts.yml —— 请按现场填写主机名与 ansible_host"
   else
     info "inventory/hosts.yml 已存在，保持不动"
   fi
@@ -167,43 +165,6 @@ if [[ "$CMD_" == "init" ]]; then
     bash lib/cmd-vault.sh init
   else
     info "登录台账已存在，保持不动"
-  fi
-
-  if [[ "${K8SPREP_SKIP_GALAXY:-0}" == "1" ]]; then
-    warn "K8SPREP_SKIP_GALAXY=1，跳过 collections 安装"
-  else
-    step "安装 Ansible Collections"
-    require_ansible
-    _gal_ok=1
-    _gal_mode=""
-    _gal_log="$(mktemp)"
-    # 已知不能成功的组合就别浪费时间去撞了，直接把原因和修法摊开
-    if ! preflight_collections && [[ "${K8SPREP_FORCE_GALAXY:-0}" != "1" ]]; then
-      warn "跳过 ansible-galaxy：检测到已知不兼容的版本组合（如仍要尝试：K8SPREP_FORCE_GALAXY=1）"
-      _gal_ok=0
-      _gal_mode="preflight"
-    elif ! ansible-galaxy collection install -r requirements.yml 2>&1 | tee "${_gal_log}"; then
-      _gal_ok=0
-      _gal_mode="fail"
-      if grep -q "find_matches() got an unexpected keyword argument" "${_gal_log}"; then
-        _gal_mode="identifier"
-      fi
-    fi
-    rm -f "${_gal_log}" 2>/dev/null || true
-
-    # collection 装不上不是致命问题：工程骨架、清单、台账都已经就位，
-    # check 与 apply hosts/time/dns/runtime 也完全不依赖它。
-    # 之前这里直接 die，把人卡在一个「跑不了 check」的假象上，没必要。
-    if ((_gal_ok == 0)); then
-      galaxy_hint "${_gal_mode}"
-      printf '\n'
-      warn "collections 没装上，但工程已就绪，不影响体检："
-      dim "  ./k8s-prep check                全部 builtin + shell 探针，零 collection 依赖"
-      dim "  ./k8s-prep apply hosts,time    这两个模块也不需要 collection"
-      dim "  只有 apply datadisk / datalayout 需要 ansible.posix / community.general"
-      dim "  排查环境：./k8s-prep doctor"
-      printf '\n'
-    fi
   fi
 
   info "完成。下一步：./k8s-prep vault edit 填入现场凭据 → ./k8s-prep ping → ./k8s-prep check"
@@ -296,15 +257,6 @@ if [[ "$CMD_" == "syntax" ]]; then
   step "校验落地侧剧本语法（apply.yml）"
   ansible-playbook "${COMMON[@]}" apply.yml --syntax-check \
     -e "prep_run_id=${K8SPREP_RUN_ID}" -e "prep_mode=apply"
-  # 语法通过不代表能落地：datadisk / datalayout 的 apply 是运行时动态引入的，
-  # 缺 collection 只有真正执行到才会报错，这里提前说一声。
-  _sy_rc=0
-  check_collection_modules || _sy_rc=$?
-  if ((_sy_rc == 1)); then
-    warn "collection 未就绪：apply datadisk / datalayout 会失败（apply hosts/time/runtime/dns 不受影响）"
-    dim "  缺：${K8SPREP_MISSING_MODULES}"
-    dim "  装：ansible-galaxy collection install -r requirements.yml"
-  fi
   info "语法校验完成 ✓"
   exit 0
 fi
@@ -333,7 +285,7 @@ case "$CMD_" in
     PREP_MODE=check
     ;;
   apply)
-    ((${#POSARGS[@]} > 0)) || die "apply 需要指定模块，例如：./k8s-prep apply time 或 apply time,datadisk"
+    ((${#POSARGS[@]} > 0)) || die "apply 需要指定模块，例如：./k8s-prep apply time 或 apply hosts,time"
     REQ="$(normalize_modules "${POSARGS[*]}")"
     IFS=',' read -r -a _mods <<< "$REQ"
     TAGS=""
@@ -349,67 +301,11 @@ case "$CMD_" in
     ;;
 esac
 
-# 工作区版本自检：新版 role 用 include_tasks 动态引入 apply.yml，旧版是 import_tasks
-# （静态引入会把 apply 才用的模块拉进 check 的解析路径）。混着用最容易出现
-# 「check 报 couldn't resolve module/action」这种看不懂的现象，这里先点出来。
-_stale_roles=""
-for _f in roles/*/tasks/main.yml; do
-  [[ -f "${_f}" ]] || continue
-  if grep -qE '^- import_tasks: apply\.yml' "${_f}"; then
-    _stale_roles="${_stale_roles} ${_f}"
-  fi
-done
-if [[ -n "${_stale_roles}" ]]; then
-  warn "工作区是旧版剧本引用方式（import_tasks 静态引入 apply.yml）：${_stale_roles}"
-  dim "  这会让 check 也去解析 apply 才用的 collection 模块。更新：git reset --hard origin/main"
-fi
-
-# apply 才需要 collection 模块（check 全用 builtin + shell 探针），
-# 所以两者对「collection 缺失」的处理刻意不同：check 放行并提示，apply 直接拦住。
-# 且按所选模块收窄：apply hosts / runtime / dns 不进这个判断。
-_cc_rc=0
-if [[ "$PREP_MODE" == "apply" ]]; then
-  check_collection_modules "${_mods[@]}" || _cc_rc=$?
-else
-  check_collection_modules || _cc_rc=$?
-fi
-if ((_cc_rc == 1)); then
-  if [[ "$PREP_MODE" == "apply" ]]; then
-    collections_hint "${K8SPREP_MISSING_MODULES}"
-    dim "  本次 apply 的模块（${TAGS}）需要：$(collection_modules_for "${_mods[@]}")"
-    printf '\n'
-    die "apply 需要的 collection 模块未就绪，按上面的方式装好再执行（先看 ./k8s-prep doctor）"
-  elif [[ -n "${_stale_roles}" ]]; then
-    die "工作区是旧版（import_tasks 静态引入 apply.yml）且缺 collection —— 这种情况 check 必然失败。
-  先更新到最新版：git reset --hard origin/main
-  再看环境：      ./k8s-prep doctor"
-  else
-    warn "缺少 collection 模块：${K8SPREP_MISSING_MODULES}"
-    dim "  仅影响 apply；check 不依赖它们，继续执行"
-  fi
-elif ((_cc_rc == 2)); then
-  dim "无法判定 collection 状态（找不到能 import ansible 的 python，且 collection list 为空），跳过预检"
-fi
-
-# 高危模块必须显式确认，避免一条命令把数据盘抹了
-if [[ "$PREP_MODE" == "apply" ]]; then
-  if [[ "$TAGS" == *datadisk* ]] && ! $YES_WIPE && ! $DRY_RUN; then
-    die "apply datadisk 会格式化数据盘，必须加 --yes-wipe 确认。
-  建议先执行：./k8s-prep check datadisk -g <灰度主机>"
-  fi
-  if [[ "$TAGS" == *datalayout* ]] && ! $YES && ! $DRY_RUN; then
-    die "apply datalayout 会改变容器数据目录位置，必须加 --yes 确认。"
-  fi
-fi
-
 [[ -n "$TAGS_EXTRA" ]] && TAGS="${TAGS},${TAGS_EXTRA}"
 $NO_REPORT || TAGS="${TAGS},report"
 
 EXTRA_VARS+=("prep_mode=${PREP_MODE}")
 EXTRA_VARS+=("prep_run_id=${K8SPREP_RUN_ID}")
-$YES_WIPE     && EXTRA_VARS+=("allow_disk_wipe=true")
-$FORCE_REINIT && EXTRA_VARS+=("disk_force_reinit=true")
-$YES          && EXTRA_VARS+=("prep_confirm=true")
 $STRICT       && EXTRA_VARS+=("prep_strict=true")
 
 LOG_FILE="${K8SPREP_ROOT}/logs/${PREP_MODE}-${K8SPREP_RUN_ID}.log"
@@ -423,12 +319,6 @@ step "模式：${PREP_MODE}    模块：${TAGS}"
 $DRY_RUN && warn "演练模式：只报告将要做的改动，不落盘"
 dim "run_id: ${K8SPREP_RUN_ID}    日志: ${LOG_FILE}"
 [[ -n "$LIMIT" ]] && dim "限定主机: ${LIMIT}"
-
-if [[ "$PREP_MODE" == "apply" && "$TAGS" == *datadisk* ]] && ! $DRY_RUN; then
-  warn "即将对配置了 data_disk_device 的主机做整盘初始化，先确认下列主机无误："
-  ansible "${COMMON[@]}" all -m debug -a "msg={{ inventory_hostname }} -> {{ data_disk_device | default('未配置') }}" \
-    --limit "${LIMIT:-all}" 2>/dev/null | grep -E '"(msg|ok|changed)"' | head -40 || true
-fi
 
 CMD=(ansible-playbook "${COMMON[@]}" "${PLAYBOOK}" --tags "$TAGS")
 for ev in "${EXTRA_VARS[@]}"; do CMD+=(-e "$ev"); done

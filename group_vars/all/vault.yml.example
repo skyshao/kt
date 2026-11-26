@@ -2,77 +2,29 @@
 # ============================================================================
 # 加密登录台账（ansible-vault）
 #
-# 用法：
-#   ./k8s-prep init            # 由本模板生成 group_vars/all/vault.yml 并加密
-#   ./k8s-prep vault edit      # 填现场真实凭据
-#   ./k8s-prep vault check     # 确认已加密且口令可用
-#   ./k8s-prep doctor          # 会解密看一眼：填了没、是不是还是 CHANGE_ME
+#   ./k8s-prep init          由本模板生成 group_vars/all/vault.yml 并加密
+#   ./k8s-prep vault edit    填现场凭据
+#   ./k8s-prep vault status  看实际生效的字段（口令只显示长度）
 #
-# 位置：必须叫 group_vars/all/vault.yml（放在 all 目录里）。
-# 早先叫 group_vars/all_vault.yml 是无效的 —— Ansible 只按组名加载
-# group_vars/<组名>.yml，all_vault 不是组名，那个文件从来没被读过。
-#
-# 定位：
-#   这里存的是「控制机 -> 节点」的登录信息，用于从一台控制机批量下发。
-#   本工具**不会**修改节点 sshd 配置、也不在节点之间分发密钥，
-#   所以交付后节点之间的互信状态与交付前完全一致。
-#
-# 优先级：vault_credentials.<主机名> > vault_group_credentials.<组名> > vault_default_*
-# 每一项都可以只写需要覆盖的字段（user / password / become_password / port / key_file）。
+# 绝大多数现场只改下面三行就够了。
 # ============================================================================
 
-# ---------------------------------------------------------------- 默认账号
-# 绝大多数机器账号一致时只改这里就够了
 vault_default_user: root
 vault_default_password: "CHANGE_ME_SSH_PASSWORD"
-vault_default_become_password: ""      # 用户是 root 时留空；非 root 需 sudo 口令
+vault_default_become_password: ""      # root 留空；非 root 账号填 sudo 口令
 vault_default_port: 22
-vault_default_key_file: ""             # 用密钥认证时填控制机上的私钥路径，如 /root/.ssh/id_rsa
+vault_default_key_file: ""             # 用私钥登录时填路径，并把 password 留空
 
-# ---------------------------------------------------------------- Ubuntu / Debian
-# 云镜像和大多数 Ubuntu 装机都是「root 无口令，只有一个 sudo 用户」：
-#   - sshd 默认 PermitRootLogin prohibit-password，用 root + 口令登录会被拒
-#     （报 Permission denied，看着像密码错，其实是策略拒的）
-#   - 所以登录账号必须写 ubuntu（或现场实际用户），再靠 sudo 提到 root
-#   - sudo 要口令时，become_password 必须填（和登录口令一般相同）
-#     sudo 已配 NOPASSWD 免密时可以不填
-# 对照写法：
-#   vault_default_user: ubuntu
-#   vault_default_password: "Admin@120"          # 登录用
-#   vault_default_become_password: "Admin@120"   # sudo 用（sudo -i 时手输的那个）
-#
-# 三个字段的用途各不相同，不要混：
-#   user              ssh 登录账号
-#   password          ssh 登录口令（需控制机装 sshpass）
-#   become_password   sudo 提权口令（Ansible 走非交互 sudo，喂不进去就报 Missing sudo password）
-
-# ---------------------------------------------------------------- 按组覆盖
-# 多组同时命中时，取本文件中定义靠前的那个组
+# 按组 / 按主机覆盖：只写要覆盖的字段，用不到就留 {}
+# 优先级：vault_credentials.<主机名> > vault_group_credentials.<组名> > vault_default_*
 vault_group_credentials: {}
 #  vault_group_credentials:
-#    k8s_master:
-#      user: root
-#      password: "master-password"
-#    gpu_ascend:
-#      user: admin
-#      password: "admin-password"
-#      become_password: "sudo-password"
-#      port: 2222
+#    k8s_master: { user: root, password: "..." }
 
-# ---------------------------------------------------------------- 按主机覆盖
-# 单台机器账号/端口特殊时在这里精确指定，优先级最高
 vault_credentials: {}
 #  vault_credentials:
-#    bj-test-npu-910c-node01:
-#      user: root
-#      password: "node01-password"
-#    bj-test-ppu-node01:
-#      user: admin
-#      password: "ppu-password"
-#      become_password: "ppu-sudo"
-#      port: 22022
+#    bj-test-cpu-worker01: { user: admin, password: "...", become_password: "...", port: 2222 }
 
-# ---------------------------------------------------------------- 其它口令
-# 只用于「检查与提示」，本工具不会拿它去登录任何系统
+# 内网镜像仓库账号：只用于生成 containerd certs.d/hosts.toml，不用于登录
 vault_registry_username: ""
 vault_registry_password: ""

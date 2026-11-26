@@ -2,23 +2,17 @@
 # ============================================================================
 # k8s-prep 现场参数（明文，绝不含口令）
 #
-# 三个文件分工：
-#   inventory/hosts.yml         节点 IP / 分组 / 数据盘设备
+#   inventory/hosts.yml         节点 IP / 分组
 #   group_vars/all/vars.yml     本文件：策略、阈值、开关
-#   group_vars/all/vault.yml    加密登录台账：账号口令（./k8s-prep vault edit 修改）
+#   group_vars/all/vault.yml    加密登录台账（./k8s-prep vault edit 修改）
 #
-# 为什么台账必须放在 group_vars/all/ 目录里：Ansible 只按「组名」匹配
-# group_vars/<组名>.yml。以前叫 group_vars/all_vault.yml，而 all_vault 不是组名，
-# 那个文件根本不会被加载，表现就是 vault_default_password is undefined。
+# 台账必须放在 group_vars/all/ 目录里：Ansible 只按「组名」匹配
+# group_vars/<组名>.yml，早先的 group_vars/all_vault.yml 从来没被加载过。
 # ============================================================================
 
 # ---------------------------------------------------------------- 1. 登录台账
-# 不打通节点间 SSH 互信：控制机用台账里的凭据直连每台节点，目标机 sshd 配置不动。
-# 解析优先级：主机覆盖 > 组覆盖 > 默认账号。
-#   vault_credentials.<主机名>      逐台精确覆盖
-#   vault_group_credentials.<组名>  按 inventory 组覆盖（多组命中时取定义靠前的）
-#   其余走 vault_default_*
-
+# 不打通节点间 SSH 互信：控制机用台账凭据直连每台节点，目标机 sshd 不动。
+# 优先级：主机覆盖 > 组覆盖 > 默认账号。
 prep_group_cred: >-
   {{ (vault_group_credentials | default({}, true) | dict2items
       | selectattr('key', 'in', group_names)
@@ -28,9 +22,8 @@ prep_host_cred: "{{ (vault_credentials | default({}, true)).get(inventory_hostna
 
 prep_cred: "{{ prep_group_cred | combine(prep_host_cred, recursive=True) }}"
 
-# 台账里可能一个字段都没填（新建台账、模板还没编辑）。这里逐个 default 兜底，
-# 否则 Ansible 会在建连时报 "The field 'password' has an invalid value" ——
-# 那种报错只会说 vault_default_password 未定义，看不出要去改台账。
+# 台账可能一个字段都没填（新建、还没编辑）。逐个 default 兜底，
+# 否则 Ansible 建连时报 "The field 'password' has an invalid value"。
 prep_default_user: "{{ vault_default_user | default('root', true) | default('root') }}"
 prep_default_password: "{{ vault_default_password | default('', true) }}"
 prep_default_become_password: "{{ vault_default_become_password | default('', true) }}"
@@ -56,8 +49,7 @@ ansible_ssh_common_args: >-
 # ---------------------------------------------------------------- 2. 运行模式
 prep_mode: check                 # check=只读；apply=落盘改配置（由 ./k8s-prep 传入）
 prep_run_id: manual              # 每次执行生成，贯穿日志/报告/backup
-prep_strict: false               # true=出现 fail 级结论即整体失败（交接前用 --strict）
-prep_confirm: false              # true=通用高危确认（--yes）
+prep_strict: false               # true=出现 fail 级结论即整体失败（--strict）
 prep_backup_root: "{{ playbook_dir }}/backup"
 prep_report_dir: "{{ playbook_dir }}/reports"
 
@@ -65,99 +57,35 @@ prep_report_dir: "{{ playbook_dir }}/reports"
 hosts_set_hostname: true         # 把 hostname 对齐到 inventory 里的主机名
 hosts_write_etc_hosts: true      # 写入全节点解析块（KubeKey 按 hostname 组集群，必须有解析）
 hosts_manage_etc_hosts_marker: "# {mark} K8S-PREP NODES (ansible managed)"
-hosts_etc_hosts_extra: []        # 额外解析条目，如 ["10.0.0.10 harbor.local harbor"]
+hosts_etc_hosts_extra: []        # 额外解析条目，如 ["192.168.136.10 harbor.local harbor"]
 
 # ---------------------------------------------------------------- 4. 时区与时间同步
 timezone: Asia/Shanghai
-time_sync_impl: auto             # auto=沿用目标机已有的 chrony/systemd-timesyncd；chrony=统一下发 chrony
+time_sync_impl: auto             # auto=沿用目标机已有的 chrony/systemd-timesyncd；chrony=统一下发
 time_ntp_mode: external          # external=全部指向上游；local=ntp_server 组作内网时间源
 time_ntp_upstreams:              # 现场必改：填客户内网 NTP 或公网地址
-  - 10.0.0.250
-time_ntp_fallback_public: true   # 上游全部不可达时是否追加公网兜底（离线环境应置 false）
-time_ntp_allow_cidr: "10.0.0.0/24"   # time_ntp_mode=local 时允许同步的网段
-time_max_offset_sec: 5           # 偏移超过该值判为 fail
-time_max_offset_warn_sec: 1      # 超过该值判为 warn
+  - 192.168.136.1                # ← 示例地址，不是真实时间源
+time_ntp_fallback_public: true   # 上游全部不可达时是否追加公网兜底（离线环境置 false）
+time_ntp_allow_cidr: "192.168.136.0/24"   # time_ntp_mode=local 时允许同步的网段
+time_max_offset_sec: 5           # 偏移超过该值判 fail
+time_max_offset_warn_sec: 1      # 超过该值判 warn
 
-# ---------------------------------------------------------------- 5. 数据盘
-# 默认只检查不动作。只有 ./k8s-prep apply datadisk --yes-wipe 才会真正格式化。
-allow_disk_wipe: false
-disk_force_reinit: false         # 已有文件系统/签名时是否 wipefs -a（二次开关）
-data_disk_device: ""             # 逐主机在 inventory 覆盖；支持 /dev/sdb 或 /dev/disk/by-id/xxx
-data_disk_mode: auto             # auto=有 fs 就挂、裸盘就建；existing=只挂已有 fs；lvm=整盘 LVM；fs=整盘直接建 fs
-data_disk_fs: xfs                # xfs | ext4
-data_mount_point: /data
-data_mount_opts: "defaults,noatime,nofail"
-data_disk_min_gb: 100            # 小于该值判 warn（手册要求数据盘 1T 以上按现场调整）
-data_disk_require_ssd: false     # true=机械盘判 warn
-data_vg_name: vg_data
-data_lv_name: lv_data
-data_lv_size: "100%FREE"
-disk_batch_size: "20%"           # 分批执行，控制爆炸半径
-
-# ---------------------------------------------------------------- 6. 容器数据落位
-# none    只检查并给建议（默认，不做任何改动）
-# native  改 containerd/docker 的 root 指向数据盘（最干净，推荐；需运行时已安装或装完再跑）
-# bind    用 fstab bind mount 把 /var/lib/xxx 挂到数据盘（挂载顺序有保障，比软链稳）
-# symlink 软链接（仅兼容旧手册做法，不推荐，原因见 docs/03）
-datalayout_mode: none
-datalayout_data_root: "{{ data_mount_point }}"
-datalayout_targets:
-  containerd: /var/lib/containerd
-  docker: /var/lib/docker
-  kubelet: /var/lib/kubelet
-datalayout_min_free_gb: 20       # 数据盘可用空间下限，不足则拒绝落位
-
-# ---------------------------------------------------------------- 7. 依赖包（只检查）
-deps_required_rpm:
-  - conntrack-tools
-  - socat
-  - ebtables
-  - ipset
-  - ipvsadm
-  - nfs-utils
-  - tar
-  - curl
-  - openssl
-deps_required_deb:
-  - conntrack
-  - socat
-  - ebtables
-  - ipset
-  - ipvsadm
-  - nfs-common
-  - tar
-  - curl
-  - openssl
-deps_optional_rpm: [chrony, jq, rsync, bash-completion, lvm2, xfsprogs]
-deps_optional_deb: [chrony, jq, rsync, bash-completion, lvm2, xfsprogs]
-deps_extra: []                   # 现场追加要检查的包名
-# 关键命令存在性检查（包名对不上时用命令兜底，如 Kylin 的 conntrack 包名差异）
-deps_check_commands: [socat, conntrack, ebtables, ipset, ipvsadm, tar, curl, openssl]
-
-# ---------------------------------------------------------------- 8. 容器运行时
+# ---------------------------------------------------------------- 5. 容器运行时
 runtime_check_containerd: true
 runtime_check_docker: true
 runtime_check_crio: true
-runtime_expected_cgroup_driver: systemd      # 必须是 systemd，与 kubekey 的 kubelet 保持一致
+runtime_expected_cgroup_driver: systemd      # 必须 systemd，与 kubekey 的 kubelet 一致
 runtime_certs_dir: /etc/containerd/certs.d
-runtime_registry_host: ""                   # 内网 Harbor 域名，用于 certs.d 与 DNS 解析检查
+runtime_registry_host: ""                    # 内网 Harbor 域名，用于 certs.d
 runtime_registry_plain_http: true
-runtime_sandbox_image: ""                   # 期望的 pause 镜像，留空则只报告现状
-runtime_apply_certs_d: false                # true=按上面的仓库信息预置 certs.d/hosts.toml
+runtime_sandbox_image: ""                    # 期望的 pause 镜像，留空只报告现状
+runtime_apply_certs_d: false                 # true=按上面的仓库信息预置 certs.d/hosts.toml
 runtime_min_version_containerd: "1.6"
 
-# ---------------------------------------------------------------- 9. DNS
-dns_check_names: []              # 额外要验证解析的域名，如 ["harbor.local"]
-dns_expected_nameservers: []     # 期望的 nameserver（留空只报告现状）
-dns_allow_stub_resolver: false   # 是否允许 127.0.0.53（systemd-resolved），K8s 场景通常判 warn
-dns_apply_nameservers: false     # true=按 dns_nameservers 重写 /etc/resolv.conf（先备份）
-dns_nameservers: []
-dns_check_peers: true            # 验证集群节点名互相可解析
-
-# ---------------------------------------------------------------- 10. 端口
+# ---------------------------------------------------------------- 6. 端口
 ports_nodeport_range: [30000, 32767]
 ports_check_firewall: true
-ports_allow_listening: []        # 白名单：这些端口被占用不算冲突（按角色自动放行常用项）
+ports_allow_listening: []        # 白名单：这些端口被占用不算冲突
 # 参考 K8s 官方端口与 KubeKey 前置要求；范围项写成 "起-止"
 ports_required:
   - { port: 6443,        scope: master, comp: kube-apiserver }
@@ -171,81 +99,57 @@ ports_required:
   - { port: 22,          scope: all,    comp: sshd（本工具依赖） }
 ports_extra: []                  # 现场追加，格式同上
 
-# ---------------------------------------------------------------- 11. 报告
+# ---------------------------------------------------------------- 7. 报告
 report_title: "K8s 安装前置检查报告"
 report_include_raw: true         # 报告里是否附逐节点原始采集值
 
-# ---------------------------------------------------------------- 12. 节点间端口连通性（netcheck）
-# 来源：AI 算力管理平台《端口需求表》（1.6 / 2.x 两个 sheet）。
-# 与第 10 节 ports 的分工：ports 看本机端口占用与防火墙，这一节看节点到节点这条路径通不通。
-#
-# 判定口径（重要）：
-#   对端回 RST（端口没进程监听） -> 视为「路径可达」，装 K8s 之前这是正常状态，不算问题
-#   完全没回应（超时）           -> 视为不通，多半是防火墙 DROP 或路由不对
-#   被 REJECT（EACCES）          -> 对端防火墙显式拦了，阻塞项
-#   所以这份清单在服务还没启动时也能跑，不会满屏红。
+# ---------------------------------------------------------------- 8. 节点间端口连通性
+# 与第 6 节 ports 的分工：ports 看本机端口占用与防火墙，这里看节点到节点这条路通不通。
+# 判定口径：对端回 RST（端口没监听）=「路径可达」，装之前属正常；超时 = 被 DROP 或路由不通。
 netcheck_enabled: true
 netcheck_timeout: 2              # 单条探测超时（秒）
 netcheck_threads: 64             # 每台节点并发探测数
-netcheck_max_ports_per_rule: 4   # 端口区间超过这个数就等距抽样（NodePort 两万多个不能全扫）
-netcheck_mesh_limit: 40          # 节点数超过这个值只验「每台 → 控制面」，不再全互联
+netcheck_max_ports_per_rule: 4   # 端口区间超过这个数就等距抽样
+netcheck_mesh_limit: 40          # 节点数超过这个值只验「每台 → 控制面」
 
-# 判定模式。装之前和装之后要验的不是同一件事，用这个开关区分：
-#   path    安装前（默认）。只验「路径 + 防火墙放行」—— 端口没启动、收到 RST 算通过。
-#   listen  安装后验收。端口必须已经在听，收到 RST 判阻塞（服务没起来）。
-# 验收时临时切：./k8s-prep check netcheck -e netcheck_expect=listen
+# path   安装前（默认）：只验路径与防火墙，端口没启动、收到 RST 算通过
+# listen 安装后验收：端口必须已在监听，收到 RST 判阻塞
 netcheck_expect: path
 
-# 探测地址从哪来。两种取值：
-#   inventory  按主机取 netcheck_addr > ansible_host > 主机名（默认，地址写错就按错地址探）
-#   auto       用每台节点自己的「默认路由网卡地址」（先在各机本地 setup 取网络事实）
-# 现场如果清单里抄的是 hosts.yml.example 的示例 IP，netcheck 会在报告里直接指出
-# 「清单地址与本机不符」，那时要么改清单，要么临时 -e netcheck_addr_source=auto 验证一次。
+# 探测地址：inventory 按 netcheck_addr > ansible_host > 主机名；auto 用节点自己的默认网卡地址
 netcheck_addr_source: inventory
 
-# 端口表里的「访问源/访问目标」写的是角色名，这里把角色映射到清单里的组或具体地址。
-# 条件性目标（harbor / nfs / ntp / 外部组件 / LB）默认留空 —— 现场用了哪个就填哪个，
-# 没填的规则会以「未配置的目标」提示一次，不会误报为不通。
 netcheck_roles:
-  all:      { groups: [k8s_master, k8s_worker] }   # 集群所有节点
-  control:  { groups: [k8s_master] }               # 集群管理节点
+  all:      { groups: [k8s_master, k8s_worker] }
+  control:  { groups: [k8s_master] }
   worker:   { groups: [k8s_worker] }
-  harbor:   { hosts: [] }                          # 例：["harbor.customer.local"] 或 ["10.0.0.10"]
-  nfs:      { hosts: [] }                          # 例：["10.0.0.20"]
+  harbor:   { hosts: [] }                          # 例：["harbor.customer.local"]
+  nfs:      { hosts: [] }                          # 例：["192.168.136.20"]
   ntp:      { groups: [ntp_server] }               # 清单里没这个组时自动跳过
-  lb:       { hosts: [] }                          # apiserver 的 LB / VIP，例：["10.0.0.100"]
+  lb:       { hosts: [] }                          # apiserver 的 LB / VIP
   external: { hosts: [] }                          # 外部数据库 / Redis / ClickHouse / MinIO
 
-# 规则表。字段：
-#   app       应用名（报告里显示）
-#   proto     tcp / udp / ipip
-#   ports     "22"、"2379-2380"、"111/2049/20048"；ipip 无端口，留空
-#   from/to   源/目标角色（对应上面的 netcheck_roles）
-#   required  true = 不通算阻塞；false = 只告警（按需开放 / 二选一 / 条件性端口）
+# 规则表：app 应用名  proto tcp/udp/ipip  ports "22"/"2379-2380"/"111/2049"
+#         from/to 源/目标角色  required true=不通算阻塞
 netcheck_rules:
-  # ---- ssh：工具本身与 KubeKey 都依赖，可改成自定义端口 ----
   - { app: ssh,            proto: tcp,  ports: "22",              from: all, to: all,     required: true }
-  # ---- 控制面 ----
   - { app: etcd,           proto: tcp,  ports: "2379-2380",       from: all, to: control, required: true }
   - { app: apiserver,      proto: tcp,  ports: "6443",            from: all, to: control, required: true }
-  # ---- 网络插件（Calico）----
   - { app: calico,         proto: tcp,  ports: "9099-9100",       from: all, to: all,     required: true }
   - { app: bgp,            proto: tcp,  ports: "179",             from: all, to: all,     required: true }
   - { app: vxlan,          proto: udp,  ports: "4789",            from: all, to: all,     required: false }  # 仅 vxlan 模式
   - { app: ipip,           proto: ipip, ports: "",                from: all, to: all,     required: false }  # 协议号 4，无法端口探测
-  # ---- kubelet / nodePort / DNS ----
   - { app: kubelet,        proto: tcp,  ports: "10250-10258",     from: all, to: all,     required: true }
   - { app: dns,            proto: tcp,  ports: "53",              from: all, to: all,     required: true }
   - { app: dns-udp,        proto: udp,  ports: "53",              from: all, to: all,     required: false }
   - { app: metrics-server, proto: tcp,  ports: "8443",            from: all, to: all,     required: false }
   - { app: nodeport,       proto: tcp,  ports: "30000-32767",     from: all, to: all,     required: false }  # 按需开放，抽样探测
   - { app: 平台登录,        proto: tcp,  ports: "30880-30889",     from: all, to: all,     required: true }   # NodePort 里的平台入口
-  # ---- ingress / 镜像仓库 / 存储 / 时间 ----
   - { app: ingress,        proto: tcp,  ports: "8008/4438",       from: all, to: all,     required: false }
   - { app: harbor,         proto: tcp,  ports: "80/443",          from: all, to: harbor,  required: false }
-  - { app: nfs,            proto: tcp,  ports: "111/2049/20048",  from: all, to: nfs,     required: false }  # 用 NFS 持久化才需要
+  - { app: nfs,            proto: tcp,  ports: "111/2049/20048",  from: all, to: nfs,     required: false }
   - { app: ntp,            proto: udp,  ports: "123",             from: all, to: ntp,     required: false }
-  # ---- 对接外部组件（用内置组件时把这些 to 改成 [] 即可，或直接删掉）----
+  # 对接外部组件（用内置组件时删掉这些行，或把 to 改成想验的目标）
   - { app: 外部数据库,      proto: tcp,  ports: "2883/4000/3306",  from: all, to: external, required: false }
   - { app: redis,          proto: tcp,  ports: "6379/26379",      from: all, to: external, required: false }
   - { app: clickhouse,     proto: tcp,  ports: "9000",            from: all, to: external, required: false }

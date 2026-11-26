@@ -8,7 +8,7 @@
 #   这台机器这个服务改过几次？每次改之前长什么样？能不能只回滚这一台这一项？
 #
 # vars:
-#   backup_service  服务名（与模块名一致，如 time / datadisk / dns）
+#   backup_service  服务名（与模块名一致，如 hosts / time / runtime）
 #   backup_files    远端绝对路径列表
 # ============================================================================
 - name: "备份 | 检查 {{ backup_service }} 待备份文件"

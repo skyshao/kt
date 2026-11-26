@@ -18,18 +18,23 @@ usage() {
   cat <<'EOF'
 用法: ./k8s-prep vault <子命令>
 
-  init       由模板生成 group_vars/all/vault.yml 并加密（首次执行）
-  edit       编辑台账（填入/修改现场账号口令）
-  view       查看明文（注意终端留痕，看完清屏）
-  status     打印台账里实际生效的字段（口令只显示长度）—— 排查「明明填了却说没填」
-  names      只列出变量名，不显示取值
-  check      校验文件已加密且口令可用
+参数:
+  init       由模板生成 group_vars/all/vault.yml 并加密
+  edit       编辑台账（填现场凭据）
+  view       查看明文
+  status     打印实际生效的字段（口令只显示长度）
+  names      只列变量名
+  check      校验已加密且口令可用
   rekey      更换 Vault 口令
-  encrypt    把明文文件重新加密（decrypt 之后必须执行）
-  decrypt    临时解密为明文（改完立刻 encrypt）
+  encrypt    重新加密
+  decrypt    临时解密（改完立刻 encrypt）
 
 口令来源：K8SPREP_VAULT_PASSWORD / K8SPREP_VAULT_PASS_FILE / ./.vault_pass，
-都没有时由 ansible-vault 交互式询问。
+都没有时交互询问。
+
+示例:
+  ./k8s-prep vault edit
+  ./k8s-prep vault status
 EOF
 }
 

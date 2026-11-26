@@ -1,6 +1,0 @@
----
-# 只做检查。apply 动作刻意不在这里引入：
-# Ansible 对 include_tasks 上的 when 处理因版本而异，不少版本仍会加载被包含的文件，
-# 于是「只跑体检」也会去解析 community.general.* 之类的模块，collection 没装就整个跑不了。
-# 落盘动作统一放在根目录的 apply.yml（tags: apply-<模块>），与体检彻底分开。
-- include_tasks: check.yml

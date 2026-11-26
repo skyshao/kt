@@ -1,19 +1,12 @@
 ---
 # ============================================================================
-# 模块注册表 —— 新增一个能力只需要两步：
-#   1) 在 roles/<name>/ 下实现 tasks/check.yml（只读）与可选 tasks/apply.yml（配置）
-#   2) 在本文件末尾追加一条记录
-# 主入口 ./k8s-prep list / check / apply 全部从这里读取，不需要改脚本。
+# 模块注册表 —— 新增能力两步：
+#   1) 在 roles/<name>/ 下实现 tasks/check.yml（只读）与可选 tasks/apply.yml（落盘）
+#   2) 本文件末尾追加一条记录
+# ./k8s-prep list / check / apply 全部读这里，不用改脚本。
 #
-# 字段说明：
-#   name      模块名，等同 Ansible tag 与 role 名
-#   title     一句话名称（打印用）
-#   summary   详细说明（list --long 打印用）
-#   check     是否支持只读检查（必须为 true，检查是本工具的默认动作）
-#   apply     是否支持配置落地（落盘前一律先备份）
-#   default   是否属于 ./k8s-prep check 的默认集合
-#   needs     前置模块（仅用于 list 时的提示，不做强制调度）
-#   risk      low / medium / high —— high 需要 --yes-wipe 之类的显式开关
+# 字段：name 模块名（= tag = role）  title 名称  summary 说明（list --long）
+#       check 只读检查  apply 可落盘  default 属于 check 默认集合  risk low/medium/high
 # ============================================================================
 version: 1
 
@@ -45,54 +38,18 @@ modules:
     needs: [connectivity]
     risk: low
 
-  - name: datadisk
-    title: 数据盘
-    summary: 检查数据盘是否已格式化/已挂载/是否系统盘/容量；可整盘初始化并挂载到指定目录
-    check: true
-    apply: true
-    default: true
-    needs: [connectivity]
-    risk: high
-
-  - name: datalayout
-    title: 容器数据落位
-    summary: 检查 /var/lib/{containerd,docker,kubelet} 现状与数据盘余量；评估并可选落地软链/bind/native 三种方案
-    check: true
-    apply: true
-    default: true
-    needs: [datadisk]
-    risk: medium
-
-  - name: deps
-    title: 依赖包
-    summary: 只检查不安装。按 K8s/KubeKey 依赖清单逐台核对 rpm/deb 与命令可用性，输出缺失清单
-    check: true
-    apply: false
-    default: true
-    needs: [connectivity]
-    risk: low
-
   - name: runtime
     title: 容器运行时
-    summary: 检查 containerd / docker / crio 的版本、服务状态、cgroup 驱动、仓库信任与 sandbox 镜像（区分 containerd 1.x / 2.x 配置差异）
-    check: true
-    apply: true
-    default: true
-    needs: [deps]
-    risk: medium
-
-  - name: dns
-    title: DNS 解析
-    summary: 检查 /etc/resolv.conf 是否被 systemd-resolved 接管、nameserver 可达性、节点名与仓库域名解析（KubeKey 依赖）
+    summary: 检查 containerd / docker / crio 的版本、服务状态、cgroup 驱动、仓库信任与 sandbox 镜像（区分 containerd 1.x / 2.x）
     check: true
     apply: true
     default: true
     needs: [connectivity]
-    risk: low
+    risk: medium
 
   - name: ports
     title: 端口占用与冲突
-    summary: 检查 K8s 控制面/etcd/kubelet/NodePort/CNI 端口占用、防火墙放行情况、ip_local_port_range 与 NodePort 冲突
+    summary: 检查 K8s 控制面/etcd/kubelet/NodePort/CNI 端口占用、防火墙放行、ip_local_port_range 与 NodePort 冲突
     check: true
     apply: false
     default: true
@@ -101,7 +58,7 @@ modules:
 
   - name: netcheck
     title: 节点间端口连通性
-    summary: 按端口需求表逐条验证节点到节点的 TCP/UDP 可达性；区分「端口未启动（正常）」与「被 DROP/路由不通（真问题）」，ipip 协议单独说明
+    summary: 按端口需求表逐条验证节点到节点的 TCP/UDP 可达性；区分「端口未启动（正常）」与「被 DROP/路由不通（真问题）」
     check: true
     apply: false
     default: true

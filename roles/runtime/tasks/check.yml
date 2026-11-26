@@ -95,8 +95,7 @@
       {{ _cf + [{
            'level': 'info',
            'item': 'containerd data-root',
-           'detail': (probe['containerd_root'] | default('默认 /var/lib/containerd'))
-                     ~ (('（已在数据盘 ' ~ datalayout_data_root ~ ' 下 ✓）' if (probe['containerd_root'] | default('')).startswith(datalayout_data_root | default('/data')) else '（仍在系统盘，见 datalayout 模块）'))
+           'detail': probe['containerd_root'] | default('默认 /var/lib/containerd')
          }] }}
   when: (probe['containerd_bin'] | default('none')) != 'none'
 

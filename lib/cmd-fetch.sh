@@ -10,21 +10,20 @@ source ./lib/common.sh
 
 usage() {
   cat <<'EOF'
-用法: ./k8s-prep fetch <远端路径> [本地目录] [选项]
+用法: ./k8s-prep fetch <远端路径> [本地目录] [参数]
 
-  -g, --group TARGET   目标主机（默认 all）：
-                         k8s_master / bj-test-node01 / 'bj-test-*' / all
-                         'all:!bj-test-ix-node01' / 'k8s_master:&bj-test-cpu-*'
-  -b, --become         提权（读 root 专属文件时需要）
-  -f, --forks N        并发数
-      --flat           所有主机的文件平铺到一个目录（默认按主机名分子目录）
-      --list-hosts     只列出目标主机
+参数:
+  -g, --group TARGET     目标主机
+  -b, --become           sudo 提权（读 root 文件需要）
+  -f, --forks N          并发数
+      --flat             所有主机的文件平铺到一层
+      --list-hosts       只列出目标主机
 
-本地目录默认：reports/fetched/<run_id>/
+本地目录默认 reports/fetched/<run_id>/
 
 示例:
   ./k8s-prep fetch /etc/containerd/config.toml -g all -b
-  ./k8s-prep fetch /var/log/messages ./reports/logs -g 10.0.0.51
+  ./k8s-prep fetch /var/log/messages ./reports/logs -g bj-test-node01
 EOF
 }
 

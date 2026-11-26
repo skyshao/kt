@@ -22,7 +22,7 @@
 
 - name: 设置时区
   # 用 timedatectl 而不是 community.general.timezone：
-  # 时区是最早要落盘的一步，不该因为「没装 collection」卡住；一条命令就够，
+  # 时区是最早要落盘的一步，用一条命令就够，不必为它引入额外模块依赖；
   # 幂等靠 check 阶段采集到的 probe['timezone'] 判断。
   block:
     - name: 时区 | 确认 timedatectl 可用

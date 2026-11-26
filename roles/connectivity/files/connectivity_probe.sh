@@ -80,7 +80,7 @@ case "${fw:-}" in
 esac
 kv firewall "$fw"
 
-# ---- 容量基线（详细磁盘在 datadisk 模块）----
+# ---- 容量基线（/var 是容器镜像与 kubelet 数据的落点）----
 kv root_fs "$(df -PT / 2>/dev/null | awk 'NR==2{print $2}')"
 kv root_total_gb "$(df -Pk / 2>/dev/null | awk 'NR==2{printf "%d", $2/1024/1024}')"
 kv root_free_gb "$(df -Pk / 2>/dev/null | awk 'NR==2{printf "%d", $4/1024/1024}')"

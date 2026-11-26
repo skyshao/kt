@@ -2,19 +2,16 @@
 # ============================================================================
 # k8s-prep 主编排：一个模块一个 play，play 的 tag 即模块名。
 #
-#   ./k8s-prep check               -> 全部 default 模块 + report
-#   ./k8s-prep check time,ports    -> 只跑两个模块 + report
-#   ./k8s-prep apply time          -> 只有支持 apply 的模块才允许
+#   ./k8s-prep check              -> 全部 default 模块 + report
+#   ./k8s-prep check time,ports   -> 只跑两个模块 + report
 #
-# 本文件只做检查：每个 play 走 roles/<模块>/tasks/main.yml -> check.yml（全 builtin + shell 探针）。
-# 落盘动作在根目录 apply.yml（tags: apply-<模块>），两者不共用执行路径 —— 这样没装
-# ansible.posix / community.general 时，体检也一定能跑完。
+# 本文件只做检查：play 走 roles/<模块>/tasks/main.yml -> check.yml。
+# 落盘动作在根目录 apply.yml（tags: apply-<模块>），两者不共用执行路径。
 # ============================================================================
 
 # 第一个 play 只做参数装载检查，不建连。
-# 为什么需要：group_vars/all/vars.yml 没被加载时，Ansible 会在每台机器上各报一遍
-# "The field 'password' has an invalid value ... 'vault_default_password' is undefined"，
-# 十三台就是十三行同样的字，看不出根因；而 assert 是本地动作，不需要连接就能给出人话。
+# group_vars/all/vars.yml 没被加载时，Ansible 会在每台机器上各报一遍
+# "The field 'password' has an invalid value ..."，看不出根因；assert 是本地动作。
 - name: "预检 | 参数装载"
   hosts: all
   gather_facts: false
@@ -28,9 +25,8 @@
           - ansible_user is defined
         fail_msg: >-
           group_vars/all/vars.yml 没有被加载，Ansible 拿不到登录账号与提权口令。
-          这就是 "'vault_default_password' is undefined" 的真正原因，与节点账号无关。
-          多半是工作区还停在旧布局（group_vars/all.yml），或从未执行过 ./k8s-prep init。
-          修法：git fetch origin && git reset --hard origin/main   （会自动迁移到 group_vars/all/）
+          多半是工作区停在旧布局（group_vars/all.yml），或从未执行过 ./k8s-prep init。
+          修法：git fetch origin && git reset --hard origin/main
           排查：./k8s-prep doctor
         quiet: true
 
@@ -55,43 +51,12 @@
   roles:
     - time
 
-- name: "模块 | 数据盘（高危，分批）"
-  hosts: all
-  gather_facts: false
-  serial: "{{ disk_batch_size | default('20%') }}"
-  any_errors_fatal: false
-  max_fail_percentage: 30
-  tags: [datadisk]
-  roles:
-    - datadisk
-
-- name: "模块 | 容器数据落位"
-  hosts: all
-  gather_facts: false
-  tags: [datalayout]
-  roles:
-    - datalayout
-
-- name: "模块 | 依赖包（只检查）"
-  hosts: all
-  gather_facts: false
-  tags: [deps]
-  roles:
-    - deps
-
 - name: "模块 | 容器运行时"
   hosts: all
   gather_facts: false
   tags: [runtime]
   roles:
     - runtime
-
-- name: "模块 | DNS 解析"
-  hosts: all
-  gather_facts: false
-  tags: [dns]
-  roles:
-    - dns
 
 - name: "模块 | 端口占用与冲突"
   hosts: all

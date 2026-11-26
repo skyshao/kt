@@ -1,6 +1,0 @@
----
-- name: 重启 containerd（仅在配置真正发生变化时）
-  ansible.builtin.systemd:
-    name: containerd
-    state: restarted
-  when: not ansible_check_mode

@@ -8,21 +8,21 @@ source ./lib/common.sh
 
 usage() {
   cat <<'EOF'
-用法: ./k8s-prep cp <本地路径> <远端路径> [选项]
+用法: ./k8s-prep cp <本地路径> <远端路径> [参数]
 
-  -g, --group TARGET   目标主机（默认 all）：
-                         k8s_master / bj-test-node01 / 'bj-test-*' / all
-                         'all:!bj-test-ix-node01' / 'k8s_master:&bj-test-cpu-*'
-  -m, --mode MODE      远端权限，如 0644 / 0755
-  -o, --owner USER     远端属主
-  -b, --become         提权（写 /etc 等目录时需要）
-      --backup         覆盖前在远端留 .bak（控制机侧备份请用 apply）
-  -f, --forks N        并发数
-      --list-hosts     只列出目标主机
+参数:
+  -g, --group TARGET     目标主机
+  -m, --mode MODE        远端权限，如 0644 / 0755
+  -o, --owner USER       远端属主
+  -b, --become           sudo 提权（写 /etc 需要）
+      --backup           覆盖前在远端留 .bak
+  -f, --forks N          并发数
+      --list-hosts       只列出目标主机
 
 示例:
-  ./k8s-prep cp ./files/probe.sh /tmp/probe.sh -m 0755
-  ./k8s-prep cp ./conf/chrony.conf /etc/chrony.conf -b --backup -g all
+  ./k8s-prep cp ./probe.sh /tmp/probe.sh -m 0755
+  ./k8s-prep cp ./chrony.conf /etc/chrony.conf -b --backup -g all
+  ./k8s-prep cp ./conf/ /etc/app/ -g all -b
 EOF
 }
 
