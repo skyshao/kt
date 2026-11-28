@@ -30,21 +30,29 @@ prep_default_become_password: "{{ vault_default_become_password | default('', tr
 prep_default_port: "{{ vault_default_port | default(22, true) | default(22) }}"
 prep_default_key_file: "{{ vault_default_key_file | default('', true) }}"
 
+# 别在这几个变量里写 `or omit`：omit 只在模块参数里生效，写进 group_vars 会被
+# 渲染成 __omit_place_holder__<hash> 字面量传给 ssh，报
+#   no such identity: __omit_place_holder__3cc47a…
+# 然后密码认证再失败时，真实原因（口令错）就被这行噪音带偏了。
+# 空字符串对 SSH 插件是 falsy —— 不会加 sshpass、不会加 -i，正合需要。
+prep_key_file: "{{ prep_cred.key_file | default(prep_default_key_file, true) | default('', true) }}"
+
 ansible_user: "{{ prep_cred.user | default(prep_default_user, true) | default(prep_default_user) }}"
-ansible_password: "{{ prep_cred.password | default(prep_default_password, true) or omit }}"
-ansible_become_password: "{{ prep_cred.become_password | default(prep_default_become_password, true) or omit }}"
+ansible_password: "{{ prep_cred.password | default(prep_default_password, true) | default('', true) }}"
+ansible_become_password: "{{ prep_cred.become_password | default(prep_default_become_password, true) | default('', true) }}"
 ansible_port: "{{ prep_cred.port | default(prep_default_port, true) | default(prep_default_port) }}"
-ansible_ssh_private_key_file: "{{ prep_cred.key_file | default(prep_default_key_file, true) or omit }}"
 ansible_become: "{{ (prep_cred.user | default(prep_default_user, true) | default(prep_default_user)) != 'root' }}"
 ansible_become_method: sudo
 ansible_become_user: root
 
 # 连接策略：只走控制机 -> 节点单向，节点之间互不依赖
+# 密钥文件只能在这里拼：group_vars 没法「有值才定义 ansible_ssh_private_key_file」，
+# 定义成空串反而会让 ssh 收到 `-i ''`。用 -o IdentityFile= 按需追加最稳。
 ansible_connection: ssh
 ansible_ssh_common_args: >-
-  -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null
-  -o PreferredAuthentications=publickey,password
-  -o ConnectTimeout=10
+  -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR
+  -o PreferredAuthentications=publickey,password -o ConnectTimeout=10
+  {{ ('-o IdentityFile=' ~ prep_key_file) if prep_key_file else '' }}
 
 # ---------------------------------------------------------------- 2. 运行模式
 prep_mode: check                 # check=只读；apply=落盘改配置（由 ./k8s-prep 传入）
