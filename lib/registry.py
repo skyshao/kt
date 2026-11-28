@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""读取 modules/registry.yml，供 k8s-prep 主脚本使用。
+"""读取 modules/registry.yml，供 kt 主脚本使用。
 
 子命令：
   names [--default-only|--check-only|--apply-only]   输出模块名（换行分隔）

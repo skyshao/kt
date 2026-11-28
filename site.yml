@@ -1,9 +1,9 @@
 ---
 # ============================================================================
-# k8s-prep 主编排：一个模块一个 play，play 的 tag 即模块名。
+# kt 主编排：一个模块一个 play，play 的 tag 即模块名。
 #
-#   ./k8s-prep check              -> 全部 default 模块 + report
-#   ./k8s-prep check time,ports   -> 只跑两个模块 + report
+#   ./kt check              -> 全部 default 模块 + report
+#   ./kt check time,ports   -> 只跑两个模块 + report
 #
 # 本文件只做检查：play 走 roles/<模块>/tasks/main.yml -> check.yml。
 # 落盘动作在根目录 apply.yml（tags: apply-<模块>），两者不共用执行路径。
@@ -25,9 +25,9 @@
           - ansible_user is defined
         fail_msg: >-
           group_vars/all/vars.yml 没有被加载，Ansible 拿不到登录账号与提权口令。
-          多半是工作区停在旧布局（group_vars/all.yml），或从未执行过 ./k8s-prep init。
+          多半是工作区停在旧布局（group_vars/all.yml），或从未执行过 ./kt init。
           修法：git fetch origin && git reset --hard origin/main
-          排查：./k8s-prep doctor
+          排查：./kt doctor
         quiet: true
 
 - name: "模块 | 节点连通与登录台账"

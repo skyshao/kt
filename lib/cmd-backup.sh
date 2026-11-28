@@ -11,7 +11,7 @@ source ./lib/common.sh
 
 usage() {
   cat <<'EOF'
-用法: ./k8s-prep backup <子命令>
+用法: ./kt backup <子命令>
 
 参数:
   list                     列出已备份的服务、主机数与最近 run
@@ -21,9 +21,9 @@ usage() {
   --yes                    确认执行 restore
 
 示例:
-  ./k8s-prep backup list
-  ./k8s-prep backup show time
-  ./k8s-prep backup restore time 20261114-093000 --yes
+  ./kt backup list
+  ./kt backup show time
+  ./kt backup restore time 20261114-093000 --yes
 EOF
 }
 
@@ -61,7 +61,7 @@ case "$SUB" in
     ;;
 
   show)
-    [[ -n "$SVC" ]] || die "用法：./k8s-prep backup show <服务> [run_id]"
+    [[ -n "$SVC" ]] || die "用法：./kt backup show <服务> [run_id]"
     [[ -d "$BROOT/$SVC" ]] || die "没有 $SVC 的备份（backup/$SVC 不存在）"
     if [[ -z "$RUN" ]]; then
       RUN=$(find "$BROOT/$SVC" -mindepth 2 -maxdepth 2 -type d -printf '%f\n' | sort | tail -1)
@@ -73,7 +73,7 @@ case "$SUB" in
     ;;
 
   restore)
-    [[ -n "$SVC" ]] || die "用法：./k8s-prep backup restore <服务> [run_id] [--yes]"
+    [[ -n "$SVC" ]] || die "用法：./kt backup restore <服务> [run_id] [--yes]"
     [[ -d "$BROOT/$SVC" ]] || die "没有 $SVC 的备份"
     if [[ -z "$RUN" ]]; then
       RUN=$(find "$BROOT/$SVC" -mindepth 2 -maxdepth 2 -type d -printf '%f\n' | sort | tail -1)
@@ -131,7 +131,7 @@ PY
 
     if ! $CONFIRM; then
       warn "以上为预览。确认要覆盖回去请加 --yes 重跑："
-      dim "./k8s-prep backup restore ${SVC} ${RUN} --yes"
+      dim "./kt backup restore ${SVC} ${RUN} --yes"
       rm -f "$PB"
       exit 0
     fi
@@ -141,7 +141,7 @@ PY
     ensure_vault_password
     mapfile -t VAULT_ARGS < <(vault_args)
     warn "即将把 $SVC/$RUN 的备份推回节点原路径，当前内容会被覆盖（节点上会留 .bak）"
-    ansible-playbook -i "$K8SPREP_INVENTORY" "${VAULT_ARGS[@]}" "$PB"
+    ansible-playbook -i "$KT_INVENTORY" "${VAULT_ARGS[@]}" "$PB"
     RC=$?
     rm -f "$PB"
     [[ $RC -eq 0 ]] || die "恢复失败（rc=$RC）"

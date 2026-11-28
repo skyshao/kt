@@ -3,7 +3,7 @@
 # 模块注册表 —— 新增能力两步：
 #   1) 在 roles/<name>/ 下实现 tasks/check.yml（只读）与可选 tasks/apply.yml（落盘）
 #   2) 本文件末尾追加一条记录
-# ./k8s-prep list / check / apply 全部读这里，不用改脚本。
+# ./kt list / check / apply 全部读这里，不用改脚本。
 #
 # 字段：name 模块名（= tag = role）  title 名称  summary 说明（list --long）
 #       check 只读检查  apply 可落盘  default 属于 check 默认集合  risk low/medium/high

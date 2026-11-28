@@ -8,7 +8,7 @@
   vars:
     probe_script: runtime_probe.sh
     probe_env:
-      K8SPREP_CERTS_DIR: "{{ runtime_certs_dir | default('/etc/containerd/certs.d') }}"
+      KT_CERTS_DIR: "{{ runtime_certs_dir | default('/etc/containerd/certs.d') }}"
 
 - name: 初始化结论列表
   ansible.builtin.set_fact:

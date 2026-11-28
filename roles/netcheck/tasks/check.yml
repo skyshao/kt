@@ -180,7 +180,7 @@
             detail: >-
               探测流程出现未预期错误，本模块结论不完整（其他模块不受影响）。
               错误：{{ ansible_failed_result.msg | default(ansible_failed_result | default('')) | string | truncate(300) }}
-              请把完整日志反馈给工具维护者：/root/k8s-prep/logs/
+              请把完整日志反馈给工具维护者：/root/kt/logs/
 
     - name: 记录 netcheck 结论（降级）
       ansible.builtin.include_tasks: "{{ playbook_dir }}/lib/tasks/finding.yml"

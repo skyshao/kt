@@ -1,10 +1,10 @@
 ---
 # ============================================================================
-# k8s-prep 现场参数（明文，绝不含口令）
+# kt 现场参数（明文，绝不含口令）
 #
 #   inventory/hosts.yml         节点 IP / 分组
 #   group_vars/all/vars.yml     本文件：策略、阈值、开关
-#   group_vars/all/vault.yml    加密登录台账（./k8s-prep vault edit 修改）
+#   group_vars/all/vault.yml    加密登录台账（./kt vault edit 修改）
 #
 # 台账必须放在 group_vars/all/ 目录里：Ansible 只按「组名」匹配
 # group_vars/<组名>.yml，早先的 group_vars/all_vault.yml 从来没被加载过。
@@ -55,7 +55,7 @@ ansible_ssh_common_args: >-
   {{ ('-o IdentityFile=' ~ prep_key_file) if prep_key_file else '' }}
 
 # ---------------------------------------------------------------- 2. 运行模式
-prep_mode: check                 # check=只读；apply=落盘改配置（由 ./k8s-prep 传入）
+prep_mode: check                 # check=只读；apply=落盘改配置（由 ./kt 传入）
 prep_run_id: manual              # 每次执行生成，贯穿日志/报告/backup
 prep_strict: false               # true=出现 fail 级结论即整体失败（--strict）
 prep_backup_root: "{{ playbook_dir }}/backup"
@@ -64,7 +64,7 @@ prep_report_dir: "{{ playbook_dir }}/reports"
 # ---------------------------------------------------------------- 3. 主机名与解析
 hosts_set_hostname: true         # 把 hostname 对齐到 inventory 里的主机名
 hosts_write_etc_hosts: true      # 写入全节点解析块（KubeKey 按 hostname 组集群，必须有解析）
-hosts_manage_etc_hosts_marker: "# {mark} K8S-PREP NODES (ansible managed)"
+hosts_manage_etc_hosts_marker: "# {mark} KT NODES (ansible managed)"
 hosts_etc_hosts_extra: []        # 额外解析条目，如 ["192.168.136.10 harbor.local harbor"]
 
 # ---------------------------------------------------------------- 4. 时区与时间同步

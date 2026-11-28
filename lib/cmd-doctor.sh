@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ============================================================================
-# 环境自检：把「这台控制机能不能跑 k8s-prep」一次性说清。
+# 环境自检：把「这台控制机能不能跑 kt」一次性说清。
 #
 # 为什么需要：现场九成的卡点不是 playbook 写错，而是环境不对——
 # ansible-core 没装或版本过低、清单或台账没生成、密码登录缺 sshpass。
@@ -19,24 +19,24 @@ ng()   { printf '  %s✗%s %s\n' "$C_RED" "$C_OFF" "$*"; BAD=$((BAD + 1)); }
 wt()   { printf '  %s!%s %s\n' "$C_YEL" "$C_OFF" "$*"; }
 note() { printf '    %s%s%s\n' "$C_DIM" "$*" "$C_OFF"; }
 
-step "k8s-prep 环境自检"
-dim "工程目录：${K8SPREP_ROOT}"
+step "kt 环境自检"
+dim "工程目录：${KT_ROOT}"
 
 # ---------------------------------------------------------------- 0. 跑的是哪份代码
 # 现场最常见的误判：控制机工作区停在旧提交，报的是早已修掉的错误，两边对着不同代码讨论。
 printf '\n%s版本与工作区%s\n' "$C_BLU" "$C_OFF"
-_rev="$(k8s_prep_rev)"
-ok "k8s-prep v${K8SPREP_VERSION} (rev ${_rev})"
-_branch="$(git -C "${K8SPREP_ROOT}" rev-parse --abbrev-ref HEAD 2>/dev/null || echo '-')"
-_origin="$(git -C "${K8SPREP_ROOT}" rev-parse --short origin/main 2>/dev/null || echo '-')"
+_rev="$(kt_rev)"
+ok "kt v${KT_VERSION} (rev ${_rev})"
+_branch="$(git -C "${KT_ROOT}" rev-parse --abbrev-ref HEAD 2>/dev/null || echo '-')"
+_origin="$(git -C "${KT_ROOT}" rev-parse --short origin/main 2>/dev/null || echo '-')"
 note "分支 ${_branch}    origin/main ${_origin}"
 if [[ "${_rev}" == *dirty ]]; then
   wt "工作区有未提交改动 —— 报错可能来自改了一半的代码"
-  note "git -C ${K8SPREP_ROOT} status --porcelain"
+  note "git -C ${KT_ROOT} status --porcelain"
 fi
 if [[ "${_origin}" != "-" && "${_rev%%+*}" != "${_origin}" ]]; then
-  _behind="$(git -C "${K8SPREP_ROOT}" rev-list --count "HEAD..origin/main" 2>/dev/null || echo 0)"
-  _ahead="$(git -C "${K8SPREP_ROOT}" rev-list --count "origin/main..HEAD" 2>/dev/null || echo 0)"
+  _behind="$(git -C "${KT_ROOT}" rev-list --count "HEAD..origin/main" 2>/dev/null || echo 0)"
+  _ahead="$(git -C "${KT_ROOT}" rev-list --count "origin/main..HEAD" 2>/dev/null || echo 0)"
   if [[ "${_behind:-0}" != "0" ]]; then
     wt "落后 origin/main ${_behind} 个提交 —— 先更新再排查"
     note "git fetch origin && git reset --hard origin/main   （不要 git clean，会删掉未入库的台账和清单）"
@@ -45,15 +45,15 @@ if [[ "${_origin}" != "-" && "${_rev%%+*}" != "${_origin}" ]]; then
     wt "本地比 origin/main 多 ${_ahead} 个提交（尚未推送，别人拉不到）"
   fi
 fi
-if [[ -f "${K8SPREP_ROOT}/group_vars/all.yml" ]]; then
+if [[ -f "${KT_ROOT}/group_vars/all.yml" ]]; then
   wt "存在旧布局 group_vars/all.yml —— 会被 group_vars/all/ 目录覆盖，不生效"
   note "新版首次执行会自动改名为 all.yml.bak，或手工 mv"
 fi
-if [[ -f "${K8SPREP_GROUPVARS}/vars.yml" ]]; then
+if [[ -f "${KT_GROUPVARS}/vars.yml" ]]; then
   ok "参数文件：group_vars/all/vars.yml"
 else
   ng "缺 group_vars/all/vars.yml —— 所有机器都会报 'vault_default_password' is undefined"
-  note "执行 ./k8s-prep init，或从旧布局升级（git fetch && git reset --hard origin/main 会自动迁移）"
+  note "执行 ./kt init，或从旧布局升级（git fetch && git reset --hard origin/main 会自动迁移）"
 fi
 
 # ---------------------------------------------------------------- 1. 基础工具
@@ -61,7 +61,7 @@ printf '\n%s[1/4] 基础工具%s\n' "$C_BLU" "$C_OFF"
 if command -v python3 >/dev/null 2>&1; then
   ok "python3 $(python3 -V 2>&1 | awk '{print $2}')（模块注册表解析用）"
 else
-  ng "未找到 python3 —— 连 ./k8s-prep list 都跑不了"
+  ng "未找到 python3 —— 连 ./kt list 都跑不了"
 fi
 
 if command -v ssh >/dev/null 2>&1; then
@@ -100,9 +100,9 @@ fi
 
 # ---------------------------------------------------------------- 2. 清单
 printf '\n%s[2/4] 主机清单%s\n' "$C_BLU" "$C_OFF"
-if [[ -f "${K8SPREP_INVENTORY}" ]]; then
-  _n="$(grep -cE '^\s+ansible_host:' "${K8SPREP_INVENTORY}" 2>/dev/null || true)"
-  ok "清单存在：${K8SPREP_INVENTORY}"
+if [[ -f "${KT_INVENTORY}" ]]; then
+  _n="$(grep -cE '^\s+ansible_host:' "${KT_INVENTORY}" 2>/dev/null || true)"
+  ok "清单存在：${KT_INVENTORY}"
   note "含 ansible_host 的条目：${_n:-0} 台"
   # 只写在 children 的组里、没写 ansible_host 的主机 —— 这些名字在 Ansible 眼里是真实主机，
   # hosts: all 的 play 会去连它们，netcheck 也会把它们当探测目标。现场踩过：换了机器名却
@@ -129,35 +129,35 @@ for node in d.values():
 ghost = sorted(h for h, v in vars_of.items()
                if not (v.get("ansible_host") or v.get("netcheck_addr")))
 print(" ".join(ghost))
-' "${K8SPREP_INVENTORY}" 2>/dev/null || true)"
+' "${KT_INVENTORY}" 2>/dev/null || true)"
   if [[ -n "${_ghost}" ]]; then
     wt "有 $(wc -w <<<"${_ghost}") 台主机只出现在组里、没写 ansible_host："
     note "${_ghost}"
     note "这些名字会被 check 当成探测目标（报「清单主机无法解析」），hosts: all 的 play 也会去连 → 补 ansible_host，或从组里删掉"
   fi
-  if [[ "${K8SPREP_INVENTORY}" == *'.example' ]]; then
+  if [[ "${KT_INVENTORY}" == *'.example' ]]; then
     wt "当前用的是 .example 模板（示例地址），现场要改成实际地址"
     note "cp inventory/hosts.yml.example inventory/hosts.yml 然后编辑"
   fi
 else
-  ng "清单不存在：${K8SPREP_INVENTORY}"
-  note "执行 ./k8s-prep init 生成，或按现场手工创建"
+  ng "清单不存在：${KT_INVENTORY}"
+  note "执行 ./kt init 生成，或按现场手工创建"
 fi
 
 # ---------------------------------------------------------------- 3. 登录台账
 printf '\n%s[3/4] 加密登录台账%s\n' "$C_BLU" "$C_OFF"
-if [[ -f "${K8SPREP_VAULT_FILE}" ]]; then
-  if head -n 1 "${K8SPREP_VAULT_FILE}" | grep -q '^\$ANSIBLE_VAULT;'; then
-    ok "台账已加密：${K8SPREP_VAULT_FILE}"
+if [[ -f "${KT_VAULT_FILE}" ]]; then
+  if head -n 1 "${KT_VAULT_FILE}" | grep -q '^\$ANSIBLE_VAULT;'; then
+    ok "台账已加密：${KT_VAULT_FILE}"
   else
     ng "台账不是加密文件（首行应为 \$ANSIBLE_VAULT;1.1;AES256）—— 里面可能有明文口令"
-    note "修：./k8s-prep vault encrypt"
+    note "修：./kt vault encrypt"
   fi
-  if [[ -n "${K8SPREP_VAULT_PASSWORD:-}" ]]; then
-    ok "口令来源：环境变量 K8SPREP_VAULT_PASSWORD"
-  elif [[ -n "${K8SPREP_VAULT_PASS_FILE:-}" ]]; then
-    ok "口令来源：文件 ${K8SPREP_VAULT_PASS_FILE}"
-  elif [[ -f "${K8SPREP_ROOT}/.vault_pass" ]]; then
+  if [[ -n "${KT_VAULT_PASSWORD:-}" ]]; then
+    ok "口令来源：环境变量 KT_VAULT_PASSWORD"
+  elif [[ -n "${KT_VAULT_PASS_FILE:-}" ]]; then
+    ok "口令来源：文件 ${KT_VAULT_PASS_FILE}"
+  elif [[ -f "${KT_ROOT}/.vault_pass" ]]; then
     ok "口令来源：./.vault_pass"
   else
     wt "未设置口令来源 —— 每次执行会交互询问一次（只存进程内存，可接受）"
@@ -168,19 +168,19 @@ if [[ -f "${K8SPREP_VAULT_FILE}" ]]; then
   _led_rc=0
   ledger_preflight || _led_rc=$?
   case "${_led_rc}" in
-    0) ok "台账内容：${K8SPREP_LEDGER_MSG}" ;;
-    3) wt "台账内容：${K8SPREP_LEDGER_MSG}"
+    0) ok "台账内容：${KT_LEDGER_MSG}" ;;
+    3) wt "台账内容：${KT_LEDGER_MSG}"
        note "补一行 vault_default_become_password（通常与登录口令相同），否则 sudo 会卡住"
        note "Ubuntu 的 ubuntu 账号就是这样：root 无口令，只能登录后 sudo -i，必须给 sudo 口令"
        note "目标机已配 NOPASSWD 免密 sudo 的可以不填" ;;
-    4) wt "台账内容：${K8SPREP_LEDGER_MSG}"
+    4) wt "台账内容：${KT_LEDGER_MSG}"
        note "逐台/按组覆盖过的主机不受影响；没覆盖到的会拿占位口令去登录，报 Permission denied"
        note "要么把 vault_default_* 也改成现场真实值，要么在 vault_credentials 里补全每台" ;;
     1) ng "台账内容是空的 —— 所有节点都会认证失败"
-       note "./k8s-prep vault edit 填 vault_default_user / vault_default_password / vault_default_become_password"
+       note "./kt vault edit 填 vault_default_user / vault_default_password / vault_default_become_password"
        note "字段说明见 group_vars/all/vault.yml.example" ;;
-    *) wt "台账内容无法判定：${K8SPREP_LEDGER_MSG}"
-       note "口令对不对、ansible-vault 在不在：./k8s-prep vault check" ;;
+    *) wt "台账内容无法判定：${KT_LEDGER_MSG}"
+       note "口令对不对、ansible-vault 在不在：./kt vault check" ;;
   esac
   if ((_led_rc != 0)); then
     # 「我明明填了」这类困惑只能靠把解出来的实际内容摆出来解决
@@ -191,14 +191,14 @@ if [[ -f "${K8SPREP_VAULT_FILE}" ]]; then
     fi
   fi
 else
-  ng "台账不存在：${K8SPREP_VAULT_FILE}"
-  note "执行 ./k8s-prep vault init 生成，再 ./k8s-prep vault edit 填现场凭据"
+  ng "台账不存在：${KT_VAULT_FILE}"
+  note "执行 ./kt vault init 生成，再 ./kt vault edit 填现场凭据"
 fi
 
 # ---------------------------------------------------------------- 4. 目录
 printf '\n%s[4/4] 输出目录%s\n' "$C_BLU" "$C_OFF"
 for _d in logs reports backup; do
-  _p="${K8SPREP_ROOT}/${_d}"
+  _p="${KT_ROOT}/${_d}"
   if mkdir -p "${_p}" 2>/dev/null && [[ -w "${_p}" ]]; then
     ok "${_d}/ 可写"
   else
@@ -209,35 +209,35 @@ done
 # ---------------------------------------------------------------- 剧本布局
 printf '\n%s[补充] 剧本与配置布局%s\n' "$C_BLU" "$C_OFF"
 _stale=""
-for _f in "${K8SPREP_ROOT}"/roles/*/tasks/main.yml; do
+for _f in "${KT_ROOT}"/roles/*/tasks/main.yml; do
   [[ -f "${_f}" ]] || continue
   # 新布局下 role 只引 check.yml；出现 apply 相关引用就是旧版
   # 只认非注释行：role 的注释里会提到 apply.yml（说明为什么拆开），别误判
   if grep -vE '^[[:space:]]*#' "${_f}" | grep -qE 'apply\.yml|tasks_from:[[:space:]]*apply'; then
-    _stale="${_stale} ${_f#${K8SPREP_ROOT}/}"
+    _stale="${_stale} ${_f#${KT_ROOT}/}"
   fi
 done
 if [[ -n "${_stale}" ]]; then
   ng "role 仍在引用 apply（旧版布局，check 会连 apply 一起解析）：${_stale}"
-  note "修：git reset --hard origin/main  然后重跑 ./k8s-prep doctor"
+  note "修：git reset --hard origin/main  然后重跑 ./kt doctor"
 else
   ok "role 只引 check.yml；落盘动作在 apply.yml（tags: apply-<模块>）"
 fi
-if [[ -f "${K8SPREP_ROOT}/apply.yml" ]]; then
+if [[ -f "${KT_ROOT}/apply.yml" ]]; then
   ok "apply.yml 存在（落地编排）"
 else
   ng "缺少 apply.yml —— apply 分支无法执行"
   note "修：git reset --hard origin/main"
 fi
-if [[ -f "${K8SPREP_ROOT}/group_vars/all.yml" ]]; then
+if [[ -f "${KT_ROOT}/group_vars/all.yml" ]]; then
   wt "发现旧路径 group_vars/all.yml —— 同名目录存在时它不会被加载"
   note "下次执行任意命令会自动迁移到 group_vars/all/vars.yml"
 fi
-if [[ -f "${K8SPREP_ROOT}/group_vars/all_vault.yml" ]]; then
+if [[ -f "${KT_ROOT}/group_vars/all_vault.yml" ]]; then
   wt "发现旧路径 group_vars/all_vault.yml —— all_vault 不是组名，Ansible 从不加载它"
   note "下次执行任意命令会自动迁移到 group_vars/all/vault.yml"
 fi
-if [[ -f "${K8SPREP_GROUPVARS}/vars.yml" ]]; then
+if [[ -f "${KT_GROUPVARS}/vars.yml" ]]; then
   ok "参数文件：group_vars/all/vars.yml"
 else
   ng "缺少 group_vars/all/vars.yml —— 全部策略参数都会缺失"
@@ -248,8 +248,8 @@ fi
 printf '\n'
 if ((BAD == 0)); then
   info "自检通过（${GOOD} 项正常）"
-  note "下一步：./k8s-prep ping            # 先确认能连上所有节点"
-  note "        ./k8s-prep check           # 全量体检并生成报告"
+  note "下一步：./kt ping            # 先确认能连上所有节点"
+  note "        ./kt check           # 全量体检并生成报告"
 else
   warn "发现 ${BAD} 项阻塞，按上面的提示修完再继续"
   if [[ -n "${_stale}" ]]; then

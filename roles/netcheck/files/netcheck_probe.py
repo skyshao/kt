@@ -413,7 +413,7 @@ def build_findings(out_rules, elapsed, targets=None, self_name="", locals_=None,
                 "用不存在的地址探测没有任何意义 —— 每条规则都会超时，看着像「网络全不通」，"
                 "其实是地址错了（常见于直接抄了 hosts.yml.example 里的 10.0.0.x 示例值）。"
                 "修法：① inventory/hosts.yml 里把该主机的 ansible_host 改成上面这些真实地址"
-                "（先 `./k8s-prep exec -g all -a 'hostname -I'` 把各机真实地址抄下来）；"
+                "（先 `./kt exec -g all -a 'hostname -I'` 把各机真实地址抄下来）；"
                 "② 或给主机加 netcheck_addr 指定节点互通用的网卡地址；"
                 "③ 临时验证可加 -e netcheck_addr_source=auto，改用各机默认路由地址探测。"
                 "（若这个地址是 NAT / 浮动地址，且规则实际都可达，可忽略本条）"

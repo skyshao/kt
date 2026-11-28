@@ -6,8 +6,8 @@
 # ============================================================================
 set -euo pipefail
 
-if [[ -z "${K8SPREP_VAULT_PASSWORD:-}" ]]; then
-  echo "K8SPREP_VAULT_PASSWORD 未设置：请通过 ./k8s-prep 交互输入，或预先 export" >&2
+if [[ -z "${KT_VAULT_PASSWORD:-}" ]]; then
+  echo "KT_VAULT_PASSWORD 未设置：请通过 ./kt 交互输入，或预先 export" >&2
   exit 1
 fi
-printf '%s\n' "${K8SPREP_VAULT_PASSWORD}"
+printf '%s\n' "${KT_VAULT_PASSWORD}"

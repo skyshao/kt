@@ -1,4 +1,4 @@
-# k8s-prep — K8s 安装前置检查与配置工具
+# kt — K8s 安装前置检查与配置工具
 
 面向交付工程师的**批量前置工具**：K8s 用 KubeKey 部署，这个工具负责把部署**之前**那堆"每台机器都得看一眼"的依赖与前置工作做扎实，并在交接前出一份能签字的检查报告。
 
@@ -16,13 +16,13 @@
 
 ```bash
 # 0) 首次：生成清单与加密台账
-./k8s-prep init
-vim inventory/hosts.yml        # 填主机名与 ansible_host，按组挂名字
-./k8s-prep vault edit          # 填账号口令（加密台账）
-./k8s-prep doctor              # 环境不对时先看这个
+./kt init
+vim inventory/hosts.yml     # 填主机名与 ansible_host，按组挂名字
+./kt vault edit             # 填账号口令（加密台账）
+./kt doctor                 # 环境不对时先看这个
 
 # 1) 体检：只读，不动机器
-./k8s-prep check
+./kt check
 #    收尾会打一屏概览：哪台通过、哪台不通过、各自几条阻塞
 #    主机            地址             通过  告警  阻塞  结论
 #    bj-test-node01  192.168.136.131    58     2     0  通过
@@ -30,17 +30,17 @@ vim inventory/hosts.yml        # 填主机名与 ansible_host，按组挂名字
 less reports/prep-report-*.md  # 明细：GO / NO-GO、逐条阻塞项与处置建议
 
 # 2) 按需落地（每次改前自动备份）
-./k8s-prep apply time
-./k8s-prep apply hosts,time -g k8s_master
+./kt apply time
+./kt apply hosts,time -g k8s_master
 
 # 3) 交接前复核：任何阻塞项直接失败
-./k8s-prep check --strict
+./kt check --strict
 
 # 随手用：批量执行 / 分发 / 收集
-./k8s-prep exec -g all -a 'ss -lntp'
-./k8s-prep exec -g 'all:!bj-test-ix-node01' -a 'uptime'
-./k8s-prep cp ./local.conf /etc/foo.conf -g k8s_master -b
-./k8s-prep fetch /etc/containerd/config.toml -g all -b
+./kt exec -g all -a 'ss -lntp'
+./kt exec -g 'all:!bj-test-ix-node01' -a 'uptime'
+./kt cp ./local.conf /etc/foo.conf -g k8s_master -b
+./kt fetch /etc/containerd/config.toml -g all -b
 ```
 
 ## 命令
@@ -64,13 +64,13 @@ help        帮助
 参数：`-g` 指定主机、`-f` 并发、`-e` 追加变量、`--dry-run` 演练、
 `--list-hosts` 只看清单、`--strict` 阻塞即失败。
 
-每个命令的选项不同，用 `./k8s-prep <命令> -h` 看它自己的说明：
+每个命令的选项不同，用 `./kt <命令> -h` 看它自己的说明：
 
 ```bash
-./k8s-prep -h           # 总览
-./k8s-prep check -h     # 模块表、--strict、报告路径
-./k8s-prep apply -h     # 能 apply 哪些模块、备份位置
-./k8s-prep exec -h      # 批量执行，传文件用 cp / fetch
+./kt -h           # 总览
+./kt check -h     # 模块表、--strict、报告路径
+./kt apply -h     # 能 apply 哪些模块、备份位置
+./kt exec -h      # 批量执行，传文件用 cp / fetch
 ```
 
 ## 模块
@@ -99,15 +99,15 @@ all:
   children:  # 定义分组
     k8s_master:
       hosts:
-        master1:
-          ansible_host: 10.50.1.170
+        master1: { ansible_host: 10.50.1.170 }
     k8s_worker:
       hosts:
-        node2:
-          ansible_host: 10.50.1.140
-        node3:
-          ansible_host: 10.50.1.141
+        node2: { ansible_host: 10.50.1.140 }
+        node3: { ansible_host: 10.50.1.141 }
 ```
+
+一行一台，要加字段就在同一行的花括号里用逗号分隔，例如
+`node01: { ansible_host: 10.50.1.150, node_arch: arm64 }`。
 
 全参数写法（`netcheck_addr` / `node_arch` / `ansible_python_interpreter`）见 `docs/01` §1.1。
 
@@ -130,7 +130,7 @@ vault_credentials:                  # 3) 按主机覆盖（优先级最高）
 
 三个字段各管一件事：`user` 是 ssh 登录账号，`password` 是 ssh 登录口令（需控制机装 `sshpass`），`become_password` 是 sudo 提权口令。Ubuntu 默认 root 无口令，要写成 `ubuntu` 账号 + 两个口令（见 `docs/01` §3.6）。
 
-Vault 口令不落盘：交互输入只存进程内存，通过可执行 `vault-pass-client.sh` 传给 Ansible。也支持 `K8SPREP_VAULT_PASSWORD` / `K8SPREP_VAULT_PASS_FILE`。
+Vault 口令不落盘：交互输入只存进程内存，通过可执行 `vault-pass-client.sh` 传给 Ansible。也支持 `KT_VAULT_PASSWORD` / `KT_VAULT_PASS_FILE`。
 
 ## 备份
 
@@ -143,16 +143,16 @@ backup/time/bj-test-cpu-master01/20261114-093000/MANIFEST.txt
 ```
 
 ```bash
-./k8s-prep backup list
-./k8s-prep backup show time
-./k8s-prep backup restore time 20261114-093000          # 预览
-./k8s-prep backup restore time 20261114-093000 --yes    # 回滚
+./kt backup list
+./kt backup show time
+./kt backup restore time 20261114-093000          # 预览
+./kt backup restore time 20261114-093000 --yes    # 回滚
 ```
 
 ## 目录
 
 ```
-k8s-prep/            主入口
+kt/            主入口
 site.yml             体检编排：一个模块一个 play，tag 即模块名
 apply.yml            落地编排：tag 为 apply-<模块>，只在 apply 时用
 play-report.yml      汇总报告 play（上面两个共用）

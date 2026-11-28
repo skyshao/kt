@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ============================================================================
-# k8s-prep —— K8s 安装前置检查与配置工具
+# kt —— K8s 安装前置检查与配置工具
 #
 # 定位：K8s（KubeKey）安装**之前**的依赖与前置工作。不安装 K8s、不部署业务平台。
 # 默认只做只读检查；需要改配置时必须显式用 apply，且改前一律备份到 backup/。
@@ -21,7 +21,7 @@ RAW_ARGS=("$@")
 # ---------------------------------------------------------------- 子命令前置分发
 # exec / cp / fetch / vault / backup 各自有一套选项（-g / -a / -m / -b ...），
 # 与主命令的通用选项（-g / -f / -e / -t / -v）同名不同义，必须原样转交给子脚本，
-# 不能进主命令的通用解析。否则 `./k8s-prep exec -a 'ss -lntp'` 会在解析阶段
+# 不能进主命令的通用解析。否则 `./kt exec -a 'ss -lntp'` 会在解析阶段
 # 直接被判成「未知选项 -a」，用户只能看到一句与真实原因无关的报错。
 # 这五条命令的 -h 也一并转交，各自打印自己的用法，不会出主帮助。
 if [[ -n "${1:-}" ]]; then
@@ -29,7 +29,7 @@ if [[ -n "${1:-}" ]]; then
     exec|cp|fetch|vault|backup)
       _sub="$1"
       shift
-      exec bash "${K8SPREP_ROOT}/lib/cmd-${_sub}.sh" "$@"
+      exec bash "${KT_ROOT}/lib/cmd-${_sub}.sh" "$@"
       ;;
   esac
 fi
@@ -37,7 +37,7 @@ fi
 # ---------------------------------------------------------------- 参数解析
 CMD_=""
 MODULES_ARG=""
-INVENTORY="${K8SPREP_INVENTORY}"
+INVENTORY="${KT_INVENTORY}"
 LIMIT=""
 FORKS=""
 TAGS_EXTRA=""
@@ -81,17 +81,17 @@ while [[ $# -gt 0 ]]; do
     --list-hosts)    LIST_HOSTS=true; shift ;;
     --strict)        STRICT=true; shift ;;
     --long)
-      # 只属于 list：./k8s-prep list --long
-      [[ "$CMD_" == "list" ]] || die "--long 只能跟在 list 后面：./k8s-prep list --long"
+      # 只属于 list：./kt list --long
+      [[ "$CMD_" == "list" ]] || die "--long 只能跟在 list 后面：./kt list --long"
       POSARGS+=("--long"); shift ;;
     -v|-vv|-vvv|-vvvv) VERBOSE="$1"; shift ;;
     # 帮助不当场打印：先记下来，等参数解析完再决定出哪一份。
-    # ./k8s-prep apply -h 此时 CMD_=apply，应该出 apply 的用法，而不是主帮助。
+    # ./kt apply -h 此时 CMD_=apply，应该出 apply 的用法，而不是主帮助。
     -h|--help)       HELP=true; shift ;;
     -*)              die "未知选项：$1（用 -h 查看帮助）
   若这是 exec / cp / fetch 的选项（-g 目标组、-a 命令、-m 模块），
-  请把子命令写在最前面：./k8s-prep exec -a 'uptime' -g all
-  子命令完整选项：./k8s-prep exec -h" ;;
+  请把子命令写在最前面：./kt exec -a 'uptime' -g all
+  子命令完整选项：./kt exec -h" ;;
     *)
       if [[ -z "$CMD_" ]]; then CMD_="$1"; else POSARGS+=("$1"); fi
       shift ;;
@@ -99,11 +99,11 @@ while [[ $# -gt 0 ]]; do
 done
 
 # ---------------------------------------------------------------- 帮助
-# 规则：只有 ./k8s-prep -h（没给命令）出主帮助，其余一律出该命令自己的用法。
+# 规则：只有 ./kt -h（没给命令）出主帮助，其余一律出该命令自己的用法。
 # help [命令] 与 <命令> -h 等价。
 # 先打一行版本：现场排查第一件事是确认跑的是哪份代码。
 if $HELP || [[ "${CMD_}" == "help" ]] || [[ -z "$CMD_" ]]; then
-  k8s_prep_banner
+  kt_banner
 fi
 if $HELP || [[ "${CMD_}" == "help" ]]; then
   if [[ "$CMD_" == "help" ]]; then
@@ -120,11 +120,11 @@ fi
 case "$CMD_" in
   init|list|doctor|check|apply|report|exec|cp|fetch|vault|backup|ping|syntax) ;;
   *) die "没有这个命令：${CMD_}
-  全部命令：./k8s-prep -h
-  单个命令：./k8s-prep help <命令>" ;;
+  全部命令：./kt -h
+  单个命令：./kt help <命令>" ;;
 esac
-K8SPREP_INVENTORY="$INVENTORY"
-export K8SPREP_INVENTORY
+KT_INVENTORY="$INVENTORY"
+export KT_INVENTORY
 
 # list 只用 python3，不要求装好 ansible（便于刚拿到工程时先看模块）
 if [[ "$CMD_" == "list" ]]; then
@@ -137,14 +137,14 @@ fi
 # v1.0.x 把台账放在 group_vars/all_vault.yml，而 Ansible 只加载 group_vars/<组名>.yml，
 # all_vault 不是组名 —— 那个文件从来没被读过。升级后统一搬到 group_vars/all/。
 # doctor 自己会打印更详细的版本块，这里不重复
-[[ "$CMD_" == "doctor" ]] || k8s_prep_banner
+[[ "$CMD_" == "doctor" ]] || kt_banner
 migrate_layout
 
 # ---------------------------------------------------------------- doctor
 # 环境自检刻意放在 require_ansible / require_vault 之前：ansible 没装、台账没生成
 # 这些恰恰是最常见的卡点，doctor 要把它们报出来，而不是自己也跟着死掉。
 if [[ "$CMD_" == "doctor" ]]; then
-  exec bash "${K8SPREP_ROOT}/lib/cmd-doctor.sh"
+  exec bash "${KT_ROOT}/lib/cmd-doctor.sh"
 fi
 
 # ---------------------------------------------------------------- init
@@ -153,21 +153,21 @@ fi
 if [[ "$CMD_" == "init" ]]; then
   require_python
   prepare_dirs
-  step "初始化 k8s-prep 工程"
+  step "初始化 kt 工程"
   if [[ ! -f inventory/hosts.yml ]]; then
     cp inventory/hosts.yml.example inventory/hosts.yml
     info "已生成 inventory/hosts.yml —— 请按现场填写主机名与 ansible_host"
   else
     info "inventory/hosts.yml 已存在，保持不动"
   fi
-  if [[ ! -f "$K8SPREP_VAULT_FILE" ]]; then
+  if [[ ! -f "$KT_VAULT_FILE" ]]; then
     info "生成加密登录台账并设置 Vault 口令"
     bash lib/cmd-vault.sh init
   else
     info "登录台账已存在，保持不动"
   fi
 
-  info "完成。下一步：./k8s-prep vault edit 填入现场凭据 → ./k8s-prep ping → ./k8s-prep check"
+  info "完成。下一步：./kt vault edit 填入现场凭据 → ./kt ping → ./kt check"
   exit 0
 fi
 
@@ -176,11 +176,11 @@ prepare_dirs
 
 # ---------------------------------------------------------------- 子命令转发
 # 正常情况下子命令在文件开头就已经转交了；能走到这里，说明通用选项写在了子命令
-# 前面（如 ./k8s-prep -v vault view）。此时只把非选项参数交过去，子命令自己的
+# 前面（如 ./kt -v vault view）。此时只把非选项参数交过去，子命令自己的
 # 选项本来就解析不了（-g/-a 会先被判成未知选项），不在这里假装支持。
 case "$CMD_" in
   exec|cp|fetch|vault|backup)
-    exec bash "${K8SPREP_ROOT}/lib/cmd-${CMD_}.sh" ${POSARGS[@]+"${POSARGS[@]}"}
+    exec bash "${KT_ROOT}/lib/cmd-${CMD_}.sh" ${POSARGS[@]+"${POSARGS[@]}"}
     ;;
 esac
 
@@ -197,17 +197,17 @@ _led_rc=0
 ledger_preflight || _led_rc=$?
 if ((_led_rc == 1)); then
   printf '\n'
-  if [[ "${K8SPREP_SKIP_LEDGER_CHECK:-0}" == "1" ]]; then
-    warn "登录台账为空（K8SPREP_SKIP_LEDGER_CHECK=1，按 ssh-agent/免密登录继续）：${K8SPREP_LEDGER_MSG}"
+  if [[ "${KT_SKIP_LEDGER_CHECK:-0}" == "1" ]]; then
+    warn "登录台账为空（KT_SKIP_LEDGER_CHECK=1，按 ssh-agent/免密登录继续）：${KT_LEDGER_MSG}"
   else
     die "登录台账里没有可用凭据，所有节点都会认证失败：
-  ${K8SPREP_LEDGER_MSG}
-  文件：${K8SPREP_VAULT_FILE}
+  ${KT_LEDGER_MSG}
+  文件：${KT_VAULT_FILE}
 
-  先看清楚解出来的到底是什么：./k8s-prep vault status
+  先看清楚解出来的到底是什么：./kt vault status
   （逐字段打印，口令只显示长度。填在别的文件、没保存、改的是 .example 模板，
     都能在这里一眼看出来）
-  要改：./k8s-prep vault edit
+  要改：./kt vault edit
   模板（含三档优先级示例）：group_vars/all/vault.yml.example
 
   至少要有一种：
@@ -217,24 +217,24 @@ if ((_led_rc == 1)); then
   或
     vault_default_key_file: ~/.ssh/id_rsa         # 用私钥登录
 
-  确认走 ssh-agent 免密时，可跳过本检查：K8SPREP_SKIP_LEDGER_CHECK=1 ./k8s-prep ${CMD_}"
+  确认走 ssh-agent 免密时，可跳过本检查：KT_SKIP_LEDGER_CHECK=1 ./kt ${CMD_}"
   fi
 elif ((_led_rc == 3)); then
-  warn "登录台账：${K8SPREP_LEDGER_MSG}"
+  warn "登录台账：${KT_LEDGER_MSG}"
   dim "  check 也要提权（探针读 /etc/ssh/sshd_config 等 root 文件）；目标机配了 NOPASSWD 免密 sudo 时可忽略"
 elif ((_led_rc == 4)); then
-  warn "登录台账：${K8SPREP_LEDGER_MSG}"
+  warn "登录台账：${KT_LEDGER_MSG}"
   dim "  逐台/按组覆盖过的主机不受影响；没覆盖到的会拿占位口令登录，报 Permission denied"
 elif ((_led_rc == 0)); then
-  dim "登录台账：${K8SPREP_LEDGER_MSG}"
+  dim "登录台账：${KT_LEDGER_MSG}"
 else
-  warn "登录台账内容无法判定：${K8SPREP_LEDGER_MSG}"
+  warn "登录台账内容无法判定：${KT_LEDGER_MSG}"
 fi
 
 # 口令登录依赖控制机上的 sshpass；缺它的报错与账号无关，容易被误判成密码错
 if ! sshpass_preflight; then
   printf '\n'
-  if [[ "${K8SPREP_SKIP_LEDGER_CHECK:-0}" == "1" ]]; then
+  if [[ "${KT_SKIP_LEDGER_CHECK:-0}" == "1" ]]; then
     warn "控制机没有 sshpass，但已指定跳过台账检查（假定走 ssh-agent 免密）"
   else
     die "控制机缺少 sshpass，口令登录无法进行（与节点账号无关）：
@@ -256,10 +256,10 @@ fi
 # ---------------------------------------------------------------- syntax
 if [[ "$CMD_" == "syntax" ]]; then
   step "校验检查侧剧本语法（site.yml）"
-  ansible-playbook "${COMMON[@]}" site.yml --syntax-check -e "prep_run_id=${K8SPREP_RUN_ID}"
+  ansible-playbook "${COMMON[@]}" site.yml --syntax-check -e "prep_run_id=${KT_RUN_ID}"
   step "校验落地侧剧本语法（apply.yml）"
   ansible-playbook "${COMMON[@]}" apply.yml --syntax-check \
-    -e "prep_run_id=${K8SPREP_RUN_ID}" -e "prep_mode=apply"
+    -e "prep_run_id=${KT_RUN_ID}" -e "prep_mode=apply"
   info "语法校验完成 ✓"
   exit 0
 fi
@@ -269,7 +269,7 @@ if [[ "$CMD_" == "report" ]]; then
   step "生成汇总报告"
   # 不用 exec：exec 会直接顶掉当前进程，下面就没有机会打概览了
   set +e
-  ansible-playbook "${COMMON[@]}" site.yml --tags report -e "prep_run_id=${K8SPREP_RUN_ID}"
+  ansible-playbook "${COMMON[@]}" site.yml --tags report -e "prep_run_id=${KT_RUN_ID}"
   _rp_rc=$?
   set -e
   print_overview
@@ -288,12 +288,12 @@ case "$CMD_" in
     PREP_MODE=check
     ;;
   apply)
-    ((${#POSARGS[@]} > 0)) || die "apply 需要指定模块，例如：./k8s-prep apply time 或 apply hosts,time"
+    ((${#POSARGS[@]} > 0)) || die "apply 需要指定模块，例如：./kt apply time 或 apply hosts,time"
     REQ="$(normalize_modules "${POSARGS[*]}")"
     IFS=',' read -r -a _mods <<< "$REQ"
     TAGS=""
     for m in "${_mods[@]}"; do
-      module_can_apply "$m" || die "模块 ${m} 不支持 apply（只做检查），请用 ./k8s-prep check ${m}"
+      module_can_apply "$m" || die "模块 ${m} 不支持 apply（只做检查），请用 ./kt check ${m}"
       TAGS="${TAGS:+$TAGS,}apply-${m}"
     done
     PREP_MODE=apply
@@ -308,10 +308,10 @@ esac
 $NO_REPORT || TAGS="${TAGS},report"
 
 EXTRA_VARS+=("prep_mode=${PREP_MODE}")
-EXTRA_VARS+=("prep_run_id=${K8SPREP_RUN_ID}")
+EXTRA_VARS+=("prep_run_id=${KT_RUN_ID}")
 $STRICT       && EXTRA_VARS+=("prep_strict=true")
 
-LOG_FILE="${K8SPREP_ROOT}/logs/${PREP_MODE}-${K8SPREP_RUN_ID}.log"
+LOG_FILE="${KT_ROOT}/logs/${PREP_MODE}-${KT_RUN_ID}.log"
 
 if $LIST_HOSTS; then
   exec ansible-playbook "${COMMON[@]}" "${PLAYBOOK}" --list-hosts --tags "$TAGS" \
@@ -320,7 +320,7 @@ fi
 
 step "模式：${PREP_MODE}    模块：${TAGS}"
 $DRY_RUN && warn "演练模式：只报告将要做的改动，不落盘"
-dim "run_id: ${K8SPREP_RUN_ID}    日志: ${LOG_FILE}"
+dim "run_id: ${KT_RUN_ID}    日志: ${LOG_FILE}"
 [[ -n "$LIMIT" ]] && dim "限定主机: ${LIMIT}"
 
 CMD=(ansible-playbook "${COMMON[@]}" "${PLAYBOOK}" --tags "$TAGS")
@@ -343,12 +343,12 @@ fi
 if [[ $RC -ne 0 ]]; then
   die "${PREP_MODE} 失败（rc=${RC}）
   日志：${LOG_FILE}
-  报告：reports/prep-report-${K8SPREP_RUN_ID}.md"
+  报告：reports/prep-report-${KT_RUN_ID}.md"
 fi
 
 info "${PREP_MODE} 完成 ✓"
 dim "日志：${LOG_FILE}"
-dim "报告：reports/prep-report-${K8SPREP_RUN_ID}.md"
+dim "报告：reports/prep-report-${KT_RUN_ID}.md"
 if [[ "$PREP_MODE" == "apply" ]]; then
-  dim "备份：backup/<服务>/<主机>/${K8SPREP_RUN_ID}/（含 MANIFEST.txt，还原用 ./k8s-prep backup restore）"
+  dim "备份：backup/<服务>/<主机>/${KT_RUN_ID}/（含 MANIFEST.txt，还原用 ./kt backup restore）"
 fi

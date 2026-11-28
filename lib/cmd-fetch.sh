@@ -10,7 +10,7 @@ source ./lib/common.sh
 
 usage() {
   cat <<'EOF'
-用法: ./k8s-prep fetch <远端路径> [本地目录] [参数]
+用法: ./kt fetch <远端路径> [本地目录] [参数]
 
 参数:
   -g, --group TARGET     目标主机
@@ -22,8 +22,8 @@ usage() {
 本地目录默认 reports/fetched/<run_id>/
 
 示例:
-  ./k8s-prep fetch /etc/containerd/config.toml -g all -b
-  ./k8s-prep fetch /var/log/messages ./reports/logs -g bj-test-node01
+  ./kt fetch /etc/containerd/config.toml -g all -b
+  ./kt fetch /var/log/messages ./reports/logs -g bj-test-node01
 EOF
 }
 
@@ -52,7 +52,7 @@ while [[ $# -gt 0 ]]; do
 done
 
 [[ -n "$SRC" ]] || { usage; exit 1; }
-DEST="${DEST:-${K8SPREP_ROOT}/reports/fetched/${K8SPREP_RUN_ID}}"
+DEST="${DEST:-${KT_ROOT}/reports/fetched/${KT_RUN_ID}}"
 mkdir -p "$DEST"
 
 # -a 用 k=v（JSON 会被 ansible 判成任务级额外参数，报 extra params）
@@ -68,7 +68,7 @@ require_vault
 ensure_vault_password
 mapfile -t VAULT_ARGS < <(vault_args)
 
-CMD=(ansible -i "$K8SPREP_INVENTORY" "$K8SPREP_TARGET" "${VAULT_ARGS[@]}")
+CMD=(ansible -i "$KT_INVENTORY" "$KT_TARGET" "${VAULT_ARGS[@]}")
 [[ -n "$FORKS" ]] && CMD+=(--forks "$FORKS")
 $BECOME && CMD+=(--become)
 
@@ -78,8 +78,8 @@ if $LIST_ONLY; then
 fi
 
 CMD+=(-m fetch -a "$ARGS")
-LOG_FILE="${K8SPREP_ROOT}/logs/fetch-${K8SPREP_RUN_ID}.log"
-info "收集：${K8SPREP_TARGET}:${SRC}  ->  ${DEST}"
+LOG_FILE="${KT_ROOT}/logs/fetch-${KT_RUN_ID}.log"
+info "收集：${KT_TARGET}:${SRC}  ->  ${DEST}"
 set +e
 "${CMD[@]}" 2>&1 | tee "$LOG_FILE"
 RC=${PIPESTATUS[0]}

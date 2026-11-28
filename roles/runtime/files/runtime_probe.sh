@@ -57,7 +57,7 @@ if [ "$CTR" != none ]; then
     kv systemd_cgroup absent
   fi
 
-  kv certs_d "$([ -d "${K8SPREP_CERTS_DIR:-/etc/containerd/certs.d}" ] && echo yes || echo no)"
+  kv certs_d "$([ -d "${KT_CERTS_DIR:-/etc/containerd/certs.d}" ] && echo yes || echo no)"
   kv containerd_socket "$(ls /run/containerd/containerd.sock /run/k3s/containerd/containerd.sock 2>/dev/null | head -1)"
 else
   kv containerd_ver none

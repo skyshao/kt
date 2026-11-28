@@ -8,7 +8,7 @@
       - (probe['ntp_impl'] | default('none')) != 'none' or (time_sync_impl | default('auto')) == 'chrony'
     fail_msg: >-
       {{ inventory_hostname }} 上没有 chrony / ntpd / systemd-timesyncd。
-      依赖包按约定只检查不安装：请先由安装方装好 chrony，再执行 ./k8s-prep apply time
+      依赖包按约定只检查不安装：请先由安装方装好 chrony，再执行 ./kt apply time
     quiet: true
 
 - name: 备份时间相关配置文件
@@ -76,7 +76,7 @@
     - name: 写入 timesyncd 上游
       ansible.builtin.copy:
         content: |
-          # 由 k8s-prep 生成（run_id={{ prep_run_id }}）
+          # 由 kt 生成（run_id={{ prep_run_id }}）
           [Time]
           NTP={{ (([time_ntp_server_ip] if time_ntp_mode == 'local' else time_ntp_upstreams) | join(' ')) }}
         dest: /etc/systemd/timesyncd.conf

@@ -20,7 +20,7 @@
   vars:
     probe_script: ports_probe.sh
     probe_env:
-      K8SPREP_PORTS: "{{ _my_ports | unique | join(' ') }}"
+      KT_PORTS: "{{ _my_ports | unique | join(' ') }}"
 
 - name: 初始化结论列表
   ansible.builtin.set_fact:

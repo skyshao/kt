@@ -1,47 +1,47 @@
 #!/usr/bin/env bash
 # ============================================================================
-# 公共函数库：被 k8s-prep 主入口 source。
+# 公共函数库：被 kt 主入口 source。
 # 设计要点：
 #   1) Vault 口令一次输入、只存在进程内存，通过可执行 client 传给 ansible，不落盘；
 #   2) 每次执行生成一个 run_id，贯穿日志 / 报告 / backup 目录，便于事后对账。
 # ============================================================================
 
-K8SPREP_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-export K8SPREP_ROOT
+KT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+export KT_ROOT
 
 # 版本与提交号：现场排查第一件事是确认「跑的是哪份代码」。
 # 之前踩过：控制机上的工作区停在旧提交，报的是早已修掉的错误，双方对着不同代码讨论。
-K8SPREP_VERSION="0.1.2"
-K8SPREP_REV=""
-k8s_prep_rev() {
-  if [[ -z "${K8SPREP_REV}" ]]; then
-    K8SPREP_REV="$(git -C "${K8SPREP_ROOT}" rev-parse --short HEAD 2>/dev/null || true)"
-    [[ -n "${K8SPREP_REV}" ]] || K8SPREP_REV="no-git"
-    if [[ -n "$(git -C "${K8SPREP_ROOT}" status --porcelain 2>/dev/null | head -n 1)" ]]; then
-      K8SPREP_REV="${K8SPREP_REV}+dirty"
+KT_VERSION="0.2.0"
+KT_REV=""
+kt_rev() {
+  if [[ -z "${KT_REV}" ]]; then
+    KT_REV="$(git -C "${KT_ROOT}" rev-parse --short HEAD 2>/dev/null || true)"
+    [[ -n "${KT_REV}" ]] || KT_REV="no-git"
+    if [[ -n "$(git -C "${KT_ROOT}" status --porcelain 2>/dev/null | head -n 1)" ]]; then
+      KT_REV="${KT_REV}+dirty"
     fi
   fi
-  printf '%s' "${K8SPREP_REV}"
+  printf '%s' "${KT_REV}"
 }
 
-k8s_prep_banner() {
-  dim "k8s-prep v${K8SPREP_VERSION} (rev $(k8s_prep_rev))"
+kt_banner() {
+  dim "kt v${KT_VERSION} (rev $(kt_rev))"
 }
 
-K8SPREP_INVENTORY="${K8SPREP_INVENTORY:-${K8SPREP_ROOT}/inventory/hosts.yml}"
+KT_INVENTORY="${KT_INVENTORY:-${KT_ROOT}/inventory/hosts.yml}"
 # 加密台账放在 group_vars/all/ 目录里，与 all.yml 合并加载。
 # 不能叫 group_vars/all_vault.yml：Ansible 只按「组名」匹配 group_vars/<组名>.yml，
 # all_vault 不是组名，那个文件会被完全忽略（表现为 vault_default_password is undefined）。
-K8SPREP_GROUPVARS="${K8SPREP_ROOT}/group_vars/all"
-K8SPREP_VAULT_FILE="${K8SPREP_GROUPVARS}/vault.yml"
-K8SPREP_VAULT_EXAMPLE="${K8SPREP_GROUPVARS}/vault.yml.example"
-K8SPREP_VAULT_CLIENT="${K8SPREP_ROOT}/vault-pass-client.sh"
-K8SPREP_REGISTRY="${K8SPREP_ROOT}/lib/registry.py"
-K8SPREP_SUMMARY="${K8SPREP_ROOT}/lib/summary.py"
+KT_GROUPVARS="${KT_ROOT}/group_vars/all"
+KT_VAULT_FILE="${KT_GROUPVARS}/vault.yml"
+KT_VAULT_EXAMPLE="${KT_GROUPVARS}/vault.yml.example"
+KT_VAULT_CLIENT="${KT_ROOT}/vault-pass-client.sh"
+KT_REGISTRY="${KT_ROOT}/lib/registry.py"
+KT_SUMMARY="${KT_ROOT}/lib/summary.py"
 
 # 每次执行一个 run_id：日志、报告、backup 目录共用，便于把「这次改了什么、备份在哪」对上
-K8SPREP_RUN_ID="${K8SPREP_RUN_ID:-$(date +%Y%m%d-%H%M%S)}"
-export K8SPREP_RUN_ID
+KT_RUN_ID="${KT_RUN_ID:-$(date +%Y%m%d-%H%M%S)}"
+export KT_RUN_ID
 
 if [[ -t 1 ]]; then
   C_RED=$'\033[31m'; C_YEL=$'\033[33m'; C_GRN=$'\033[32m'
@@ -71,15 +71,15 @@ require_ansible() {
 # ---------------------------------------------------------------- 版本探测
 _ver_ge() { [[ "$(printf '%s\n%s\n' "$2" "$1" | sort -V | tail -n 1)" == "$1" ]]; }
 
-K8SPREP_ANSIBLE_PY=""
+KT_ANSIBLE_PY=""
 
 # 找到「能 import ansible 的那个 python」。
 # 为什么不能直接用 python3：现场常见 pipx 安装、pip --user 装到别的版本、
 # /usr/local/bin/python3 抢在 /usr/bin/python3 前面——此时 python3 里 import ansible
 # 会失败，但 ansible-playbook 本身跑得好好的（它有正确的 shebang）。
 ansible_python() {
-  if [[ -n "${K8SPREP_ANSIBLE_PY}" ]]; then
-    printf '%s' "${K8SPREP_ANSIBLE_PY}"
+  if [[ -n "${KT_ANSIBLE_PY}" ]]; then
+    printf '%s' "${KT_ANSIBLE_PY}"
     return 0
   fi
   local exe shebang interp c
@@ -96,7 +96,7 @@ ansible_python() {
         [[ -n "${c}" ]] || continue
         command -v "${c}" >/dev/null 2>&1 || continue
         if "${c}" -c 'import ansible' >/dev/null 2>&1; then
-          K8SPREP_ANSIBLE_PY="${c}"
+          KT_ANSIBLE_PY="${c}"
           printf '%s' "${c}"
           return 0
         fi
@@ -113,10 +113,10 @@ ansible_core_version() {
 
 
 prepare_dirs() {
-  mkdir -p "${K8SPREP_ROOT}/logs" \
-           "${K8SPREP_ROOT}/reports" \
-           "${K8SPREP_ROOT}/backup" \
-           "${K8SPREP_ROOT}/.facts"
+  mkdir -p "${KT_ROOT}/logs" \
+           "${KT_ROOT}/reports" \
+           "${KT_ROOT}/backup" \
+           "${KT_ROOT}/.facts"
 }
 
 # ---------------------------------------------------------------- 布局自愈
@@ -124,28 +124,28 @@ prepare_dirs() {
 # 台账那个位置 Ansible 根本不加载（all_vault 不是组名），升级后必须挪到 group_vars/all/。
 # 这里做一次性搬迁，避免「git pull 之后凭据全空」这种莫名其妙的现象。
 migrate_layout() {
-  local gv="${K8SPREP_ROOT}/group_vars"
-  mkdir -p "${K8SPREP_GROUPVARS}"
+  local gv="${KT_ROOT}/group_vars"
+  mkdir -p "${KT_GROUPVARS}"
 
   if [[ -f "${gv}/all.yml" ]]; then
-    if [[ -f "${K8SPREP_GROUPVARS}/vars.yml" ]]; then
-      warn "检测到旧的 ${gv}/all.yml，但它已被 ${K8SPREP_GROUPVARS}/vars.yml 取代（同名目录存在时旧文件不再加载）"
+    if [[ -f "${KT_GROUPVARS}/vars.yml" ]]; then
+      warn "检测到旧的 ${gv}/all.yml，但它已被 ${KT_GROUPVARS}/vars.yml 取代（同名目录存在时旧文件不再加载）"
       info "已把旧文件改名为 ${gv}/all.yml.bak，确认无差异后可自行删除"
       mv -f "${gv}/all.yml" "${gv}/all.yml.bak"
     else
-      mv -f "${gv}/all.yml" "${K8SPREP_GROUPVARS}/vars.yml"
+      mv -f "${gv}/all.yml" "${KT_GROUPVARS}/vars.yml"
       info "已迁移 ${gv}/all.yml -> group_vars/all/vars.yml"
     fi
   fi
 
   if [[ -f "${gv}/all_vault.yml" ]]; then
-    if [[ -f "${K8SPREP_VAULT_FILE}" ]]; then
+    if [[ -f "${KT_VAULT_FILE}" ]]; then
       warn "同时存在旧台账 group_vars/all_vault.yml 与新台账 group_vars/all/vault.yml"
       info "以新台账为准，旧文件已改名为 group_vars/all_vault.yml.bak"
       mv -f "${gv}/all_vault.yml" "${gv}/all_vault.yml.bak"
     else
-      mv -f "${gv}/all_vault.yml" "${K8SPREP_VAULT_FILE}"
-      chmod 600 "${K8SPREP_VAULT_FILE}" 2>/dev/null || true
+      mv -f "${gv}/all_vault.yml" "${KT_VAULT_FILE}"
+      chmod 600 "${KT_VAULT_FILE}" 2>/dev/null || true
       info "已迁移加密台账 group_vars/all_vault.yml -> group_vars/all/vault.yml"
     fi
   fi
@@ -153,56 +153,56 @@ migrate_layout() {
 
 # ---------------------------------------------------------------- 配置校验
 require_inventory() {
-  [[ -f "${K8SPREP_INVENTORY}" ]] || die \
-    "缺少主机清单：${K8SPREP_INVENTORY}
+  [[ -f "${KT_INVENTORY}" ]] || die \
+    "缺少主机清单：${KT_INVENTORY}
   执行：cp inventory/hosts.yml.example inventory/hosts.yml 后按现场填写 IP / 分组 / 数据盘"
 }
 
 require_vault() {
-  [[ -f "${K8SPREP_VAULT_FILE}" ]] || die \
-    "缺少加密登录台账：${K8SPREP_VAULT_FILE}
-  执行：./k8s-prep init   （或 ./k8s-prep vault init）"
-  head -n 1 "${K8SPREP_VAULT_FILE}" | grep -q '^\$ANSIBLE_VAULT' || die \
-    "登录台账 ${K8SPREP_VAULT_FILE} 是明文！先执行：./k8s-prep vault encrypt"
-  chmod 700 "${K8SPREP_VAULT_CLIENT}" 2>/dev/null || true
+  [[ -f "${KT_VAULT_FILE}" ]] || die \
+    "缺少加密登录台账：${KT_VAULT_FILE}
+  执行：./kt init   （或 ./kt vault init）"
+  head -n 1 "${KT_VAULT_FILE}" | grep -q '^\$ANSIBLE_VAULT' || die \
+    "登录台账 ${KT_VAULT_FILE} 是明文！先执行：./kt vault encrypt"
+  chmod 700 "${KT_VAULT_CLIENT}" 2>/dev/null || true
 }
 
 # 参数文件不在，Ansible 会在每台机器上报 "The field 'password' has an invalid value ...
 # 'vault_default_password' is undefined" —— 一句话十三遍，看不出根因。
 # 这在「工作区还是旧布局 / 刚 clone 没 init」时必现，所以在跑 playbook 之前就拦下来。
 require_groupvars() {
-  [[ -f "${K8SPREP_GROUPVARS}/vars.yml" ]] || die \
-    "缺少参数文件：${K8SPREP_GROUPVARS}/vars.yml
+  [[ -f "${KT_GROUPVARS}/vars.yml" ]] || die \
+    "缺少参数文件：${KT_GROUPVARS}/vars.yml
   这个文件定义 ansible_user / ansible_password 等全部连接参数，缺了它每台机器都会报
   \"'vault_default_password' is undefined\"。
 
   两种可能：
-    1) 从未初始化：./k8s-prep init
+    1) 从未初始化：./kt init
     2) 工作区还是旧布局（group_vars/all.yml）：git fetch origin && git reset --hard origin/main
        本工具会自动把 group_vars/all.yml 迁移到 group_vars/all/vars.yml
-  排查：./k8s-prep doctor"
+  排查：./kt doctor"
 }
 
 # ---------------------------------------------------------------- Vault 口令
-# 优先级：环境变量 > K8SPREP_VAULT_PASS_FILE > ./.vault_pass > 交互询问一次
+# 优先级：环境变量 > KT_VAULT_PASS_FILE > ./.vault_pass > 交互询问一次
 ensure_vault_password() {
-  [[ -n "${K8SPREP_VAULT_PASSWORD:-}" ]] && return 0
-  if [[ -n "${K8SPREP_VAULT_PASS_FILE:-}" && -f "${K8SPREP_VAULT_PASS_FILE}" ]]; then
-    K8SPREP_VAULT_PASSWORD="$(<"${K8SPREP_VAULT_PASS_FILE}")"
-    export K8SPREP_VAULT_PASSWORD
+  [[ -n "${KT_VAULT_PASSWORD:-}" ]] && return 0
+  if [[ -n "${KT_VAULT_PASS_FILE:-}" && -f "${KT_VAULT_PASS_FILE}" ]]; then
+    KT_VAULT_PASSWORD="$(<"${KT_VAULT_PASS_FILE}")"
+    export KT_VAULT_PASSWORD
     return 0
   fi
-  if [[ -f "${K8SPREP_ROOT}/.vault_pass" ]]; then
-    K8SPREP_VAULT_PASSWORD="$(<"${K8SPREP_ROOT}/.vault_pass")"
-    export K8SPREP_VAULT_PASSWORD
+  if [[ -f "${KT_ROOT}/.vault_pass" ]]; then
+    KT_VAULT_PASSWORD="$(<"${KT_ROOT}/.vault_pass")"
+    export KT_VAULT_PASSWORD
     return 0
   fi
   local p
   read -r -s -p "Vault 口令（仅存本进程内存，不落盘）: " p
   printf '\n'
   [[ -n "$p" ]] || die "Vault 口令不能为空"
-  K8SPREP_VAULT_PASSWORD="$p"
-  export K8SPREP_VAULT_PASSWORD
+  KT_VAULT_PASSWORD="$p"
+  export KT_VAULT_PASSWORD
 }
 
 # ---------------------------------------------------------------- 目标主机选择
@@ -215,22 +215,22 @@ ensure_vault_password() {
 #   -g all                           全集（默认）
 #   -g 'all:!bj-test-ix-node01'      排除某台
 #   -g 'k8s_master:&bj-test-cpu-*'   交集（组里的一部分）
-K8SPREP_TARGET="all"
-_K8SPREP_TARGET_SET=""
+KT_TARGET="all"
+_KT_TARGET_SET=""
 
 k8s_target() {
   local opt="$1" val="${2:-}"
   [[ -n "$val" ]] || die "${opt} 需要指定目标主机：组名 / 主机名 / 通配符 / all"
-  if [[ -n "${_K8SPREP_TARGET_SET}" && "${_K8SPREP_TARGET_SET}" != "$val" ]]; then
+  if [[ -n "${_KT_TARGET_SET}" && "${_KT_TARGET_SET}" != "$val" ]]; then
     die "-g 给重复了，而且取值不同：
-  -g ${_K8SPREP_TARGET_SET}
+  -g ${_KT_TARGET_SET}
   -g ${val}
   想表达「某组里的一部分」，用 ansible 的主机模式一次写完：
   -g 'k8s_master:&bj-test-cpu-master01'      交集
   -g 'all:!bj-test-ix-node01'                排除"
   fi
-  _K8SPREP_TARGET_SET="$val"
-  K8SPREP_TARGET="$val"
+  _KT_TARGET_SET="$val"
+  KT_TARGET="$val"
 }
 
 # ---------------------------------------------------------------- ad-hoc 参数
@@ -260,13 +260,13 @@ kv_add() {
 
 # 输出 ansible 命令行参数，每行一个 token，供 mapfile 读取
 vault_args() {
-  if [[ -n "${K8SPREP_VAULT_PASSWORD:-}" ]]; then
+  if [[ -n "${KT_VAULT_PASSWORD:-}" ]]; then
     # 口令在内存里，用可执行 client 转发，不落盘
-    printf '%s\n' '--vault-password-file' "${K8SPREP_VAULT_CLIENT}"
-  elif [[ -n "${K8SPREP_VAULT_PASS_FILE:-}" && -f "${K8SPREP_VAULT_PASS_FILE}" ]]; then
-    printf '%s\n' '--vault-password-file' "${K8SPREP_VAULT_PASS_FILE}"
-  elif [[ -f "${K8SPREP_ROOT}/.vault_pass" ]]; then
-    printf '%s\n' '--vault-password-file' "${K8SPREP_ROOT}/.vault_pass"
+    printf '%s\n' '--vault-password-file' "${KT_VAULT_CLIENT}"
+  elif [[ -n "${KT_VAULT_PASS_FILE:-}" && -f "${KT_VAULT_PASS_FILE}" ]]; then
+    printf '%s\n' '--vault-password-file' "${KT_VAULT_PASS_FILE}"
+  elif [[ -f "${KT_ROOT}/.vault_pass" ]]; then
+    printf '%s\n' '--vault-password-file' "${KT_ROOT}/.vault_pass"
   fi
 }
 
@@ -275,17 +275,17 @@ vault_args() {
 # 报错是 "The field 'password' has an invalid value ... 'vault_default_password' is undefined"，
 # 完全看不出该改哪个文件；更糟的是所有节点一起红，看不出是同一件事。
 # 这里在跑 playbook 之前先解密看一遍，直接说清缺什么、怎么补。
-K8SPREP_LEDGER_MSG=""
-K8SPREP_LEDGER_HAS_PW=0
-K8SPREP_LEDGER_HAS_KEY=0
-K8SPREP_LEDGER_HAS_BECOME=0
+KT_LEDGER_MSG=""
+KT_LEDGER_HAS_PW=0
+KT_LEDGER_HAS_KEY=0
+KT_LEDGER_HAS_BECOME=0
 
 # 解密输出台账内容（需要口令已在内存或已指定口令文件）
 ledger_view() {
   local -a va=()
   mapfile -t va < <(vault_args)
   ((${#va[@]} > 0)) || return 2
-  ansible-vault view "${va[@]}" "${K8SPREP_VAULT_FILE}" 2>/dev/null
+  ansible-vault view "${va[@]}" "${KT_VAULT_FILE}" 2>/dev/null
 }
 
 # 只保留「生效行」：去掉整行注释，再去掉行尾注释（要求 # 前面有空白，
@@ -339,13 +339,13 @@ ledger_mask_dump() {
 # 0=有凭据  1=台账里没有任何可用凭据  2=无法判定（解密失败/工具缺失）  3=缺 become 口令
 # 4=默认值仍是占位，但已有按主机/组的覆盖（能用，只是没覆盖到的机器会失败）
 ledger_preflight() {
-  K8SPREP_LEDGER_MSG=""
-  K8SPREP_LEDGER_HAS_PW=0
-  K8SPREP_LEDGER_HAS_KEY=0
-  K8SPREP_LEDGER_HAS_BECOME=0
+  KT_LEDGER_MSG=""
+  KT_LEDGER_HAS_PW=0
+  KT_LEDGER_HAS_KEY=0
+  KT_LEDGER_HAS_BECOME=0
   local content has_pw=0 has_key=0 has_become=0
   if ! content="$(ledger_view)"; then
-    K8SPREP_LEDGER_MSG="无法解密台账：Vault 口令不对，或 ansible-vault 不可用"
+    KT_LEDGER_MSG="无法解密台账：Vault 口令不对，或 ansible-vault 不可用"
     return 2
   fi
 
@@ -382,28 +382,28 @@ ledger_preflight() {
     # 只在 vault_credentials 里写三台，default_* 懒得动。
     # 早期只看 CHANGE_ME 就 return 1，结果 exec 三台全通、ping 却直接 die。
     if ((has_pw || has_key)); then
-      K8SPREP_LEDGER_HAS_PW=${has_pw}
-      K8SPREP_LEDGER_HAS_KEY=${has_key}
-      K8SPREP_LEDGER_HAS_BECOME=${has_become}
-      K8SPREP_LEDGER_MSG="默认值仍是模板占位值（只对没被 vault_credentials / vault_group_credentials 覆盖的主机生效）：
+      KT_LEDGER_HAS_PW=${has_pw}
+      KT_LEDGER_HAS_KEY=${has_key}
+      KT_LEDGER_HAS_BECOME=${has_become}
+      KT_LEDGER_MSG="默认值仍是模板占位值（只对没被 vault_credentials / vault_group_credentials 覆盖的主机生效）：
 ${hits}"
       return 4
     fi
-    K8SPREP_LEDGER_MSG="台账里这些字段还是模板占位值 CHANGE_ME：
+    KT_LEDGER_MSG="台账里这些字段还是模板占位值 CHANGE_ME：
 ${hits}"
     return 1
   fi
 
   if ((has_pw == 0 && has_key == 0)); then
-    K8SPREP_LEDGER_MSG="台账里没有任何密码或私钥：
+    KT_LEDGER_MSG="台账里没有任何密码或私钥：
   vault_default_password / vault_default_key_file 为空
   vault_credentials / vault_group_credentials 里也没有 password / key_file"
     return 1
   fi
 
-  K8SPREP_LEDGER_HAS_PW=${has_pw}
-  K8SPREP_LEDGER_HAS_KEY=${has_key}
-  K8SPREP_LEDGER_HAS_BECOME=${has_become}
+  KT_LEDGER_HAS_PW=${has_pw}
+  KT_LEDGER_HAS_KEY=${has_key}
+  KT_LEDGER_HAS_BECOME=${has_become}
 
   # 非 root 账号（Ubuntu 的 ubuntu 账号是典型）没填 sudo 口令时，所有需要提权的地方都会卡住。
   # 注意 check 也要提权：探针要读 /etc/ssh/sshd_config、/etc/sudoers.d 等 root 文件。
@@ -414,7 +414,7 @@ ${hits}"
   default_user="$(grep -m1 '^vault_default_user:' <<<"${content}" \
     | sed -E "s/^[^:]*:[[:space:]]*//; s/[[:space:]]*#.*\$//; s/[\"']//g")"
   if ((has_become == 0)) && [[ "${default_user}" != "root" ]]; then
-    K8SPREP_LEDGER_MSG="密码/私钥已配置，但登录账号 ${default_user} 不是 root 且没填 become 口令 —— sudo 要口令时会卡在密码提示（配了 NOPASSWD 免密可忽略）"
+    KT_LEDGER_MSG="密码/私钥已配置，但登录账号 ${default_user} 不是 root 且没填 become 口令 —— sudo 要口令时会卡在密码提示（配了 NOPASSWD 免密可忽略）"
     return 3
   fi
 
@@ -422,7 +422,7 @@ ${hits}"
   if ((has_pw)); then _pw="有"; fi
   if ((has_key)); then _key="有"; fi
   if ((has_become)); then _bec="有"; fi
-  K8SPREP_LEDGER_MSG="密码 ${_pw} / 私钥 ${_key} / become 口令 ${_bec}"
+  KT_LEDGER_MSG="密码 ${_pw} / 私钥 ${_key} / become 口令 ${_bec}"
   return 0
 }
 
@@ -434,7 +434,7 @@ ${hits}"
 # 只在「台账里有口令」时才需要它：ssh 连接插件一见到 ansible_password 就无条件套 sshpass，
 # 哪怕同时配了私钥、实际会用密钥认证也一样绕不过去。
 sshpass_preflight() {
-  ((K8SPREP_LEDGER_HAS_PW)) || return 0
+  ((KT_LEDGER_HAS_PW)) || return 0
   if command -v sshpass >/dev/null 2>&1; then
     return 0
   fi
@@ -451,22 +451,22 @@ sshpass_hint() {
   不想装也行，两条替代路径任选：
     1) 台账改成纯私钥登录：vault_default_key_file: ~/.ssh/id_rsa
        同时把 vault_default_password 留空（只要填了口令，Ansible 就会调 sshpass）
-    2) 控制机已有 ssh-agent 免密：K8SPREP_SKIP_LEDGER_CHECK=1 ./k8s-prep check
+    2) 控制机已有 ssh-agent 免密：KT_SKIP_LEDGER_CHECK=1 ./kt check
 EOS
 }
 
 # ---------------------------------------------------------------- 模块注册表
-reg() { python3 "${K8SPREP_REGISTRY}" "$@"; }
+reg() { python3 "${KT_REGISTRY}" "$@"; }
 
 # 一次执行的终端概览：哪台通过、哪台不通过、各自几条阻塞。
 # 数据来自 roles/report/templates/summary.json.j2 落下的 prep-summary-<run_id>.json；
 # 文件不存在（--no-report、或 playbook 中途崩掉）就静默跳过，不影响退出码。
 # 判定和排版都在 lib/summary.py 里，脚本这边只负责找文件。
 print_overview() {
-  local f="${K8SPREP_ROOT}/reports/prep-summary-${1:-${K8SPREP_RUN_ID}}.json"
+  local f="${KT_ROOT}/reports/prep-summary-${1:-${KT_RUN_ID}}.json"
   [[ -f "$f" ]] || return 0
   step "结果概览"
-  python3 "${K8SPREP_SUMMARY}" "$f" || true
+  python3 "${KT_SUMMARY}" "$f" || true
 }
 
 all_modules()      { reg names; }
@@ -479,12 +479,12 @@ normalize_modules() {
   local raw="$1" out=() m
   raw="${raw//,/ }"
   for m in $raw; do
-    module_exists "$m" || die "未知模块：${m}（用 ./k8s-prep list 查看）"
+    module_exists "$m" || die "未知模块：${m}（用 ./kt list 查看）"
     out+=("$m")
   done
   ( IFS=,; printf '%s' "${out[*]}" )
 }
 
 # ---------------------------------------------------------------- 备份
-backup_root()      { printf '%s/backup' "${K8SPREP_ROOT}"; }
+backup_root()      { printf '%s/backup' "${KT_ROOT}"; }
 service_backup_dir() { printf '%s/%s' "$(backup_root)" "$1"; }

@@ -11,12 +11,12 @@ source ./lib/common.sh
 # 与 doctor 一致的标记符号，本文件单独用，不依赖 cmd-doctor.sh
 ng() { printf '  %s✗%s %s\n' "$C_RED" "$C_OFF" "$*"; }
 
-VAULT_FILE="$K8SPREP_VAULT_FILE"
-EXAMPLE="$K8SPREP_VAULT_EXAMPLE"
+VAULT_FILE="$KT_VAULT_FILE"
+EXAMPLE="$KT_VAULT_EXAMPLE"
 
 usage() {
   cat <<'EOF'
-用法: ./k8s-prep vault <子命令>
+用法: ./kt vault <子命令>
 
 参数:
   init       由模板生成 group_vars/all/vault.yml 并加密
@@ -29,12 +29,12 @@ usage() {
   encrypt    重新加密
   decrypt    临时解密（改完立刻 encrypt）
 
-口令来源：K8SPREP_VAULT_PASSWORD / K8SPREP_VAULT_PASS_FILE / ./.vault_pass，
+口令来源：KT_VAULT_PASSWORD / KT_VAULT_PASS_FILE / ./.vault_pass，
 都没有时交互询问。
 
 示例:
-  ./k8s-prep vault edit
-  ./k8s-prep vault status
+  ./kt vault edit
+  ./kt vault status
 EOF
 }
 
@@ -66,11 +66,11 @@ case "$SUB" in
       ansible-vault encrypt "$VAULT_FILE"
     fi
     chmod 600 "$VAULT_FILE"
-    info "完成。下一步：./k8s-prep vault edit 填入现场真实凭据"
+    info "完成。下一步：./kt vault edit 填入现场真实凭据"
     ;;
 
   edit|view|rekey)
-    [[ -f "$VAULT_FILE" ]] || die "缺少 $VAULT_FILE，请先执行 ./k8s-prep vault init"
+    [[ -f "$VAULT_FILE" ]] || die "缺少 $VAULT_FILE，请先执行 ./kt vault init"
     ansible-vault "$SUB" "${VAULT_ARGS[@]}" "$VAULT_FILE"
     ;;
 
@@ -89,7 +89,7 @@ case "$SUB" in
     [[ -f "$VAULT_FILE" ]] || die "缺少 $VAULT_FILE"
     ansible-vault decrypt "${VAULT_ARGS[@]}" "$VAULT_FILE"
     chmod 600 "$VAULT_FILE"
-    warn "当前是明文状态！改完必须执行：./k8s-prep vault encrypt"
+    warn "当前是明文状态！改完必须执行：./kt vault encrypt"
     ;;
 
   names)
@@ -99,17 +99,17 @@ case "$SUB" in
     ;;
 
   status)
-    [[ -f "$VAULT_FILE" ]] || die "缺少 $VAULT_FILE，请先执行 ./k8s-prep vault init"
+    [[ -f "$VAULT_FILE" ]] || die "缺少 $VAULT_FILE，请先执行 ./kt vault init"
     step "台账状态"
     dim "  文件：$VAULT_FILE"
     if head -n 1 "$VAULT_FILE" | grep -q '^\$ANSIBLE_VAULT'; then
       dim "  加密：是（\$ANSIBLE_VAULT）"
     else
-      warn "  加密：否 —— 这是明文文件，里面是真实口令，改完请执行 ./k8s-prep vault encrypt"
+      warn "  加密：否 —— 这是明文文件，里面是真实口令，改完请执行 ./kt vault encrypt"
     fi
     dim "  最后修改：$(date -r "$VAULT_FILE" '+%Y-%m-%d %H:%M:%S' 2>/dev/null || echo 未知)"
     # 旧布局残留：Ansible 不会读它，但人会误以为改的是它
-    if [[ -f "${K8SPREP_ROOT}/group_vars/all_vault.yml" ]]; then
+    if [[ -f "${KT_ROOT}/group_vars/all_vault.yml" ]]; then
       warn "  另有旧台账 group_vars/all_vault.yml（Ansible 不加载它，改了也不生效）"
     fi
     if [[ -f "${EXAMPLE}" ]] && [[ "${EXAMPLE}" -nt "$VAULT_FILE" ]]; then
@@ -121,7 +121,7 @@ case "$SUB" in
     if ! _content="$(ansible-vault view "${VAULT_ARGS[@]}" "$VAULT_FILE" 2>&1)"; then
       printf '\n'
       ng "解密失败：$(head -n 2 <<<"$_content" | tr '\n' ' ')"
-      dim "  口令不对请看：./.vault_pass / K8SPREP_VAULT_PASSWORD / K8SPREP_VAULT_PASS_FILE"
+      dim "  口令不对请看：./.vault_pass / KT_VAULT_PASSWORD / KT_VAULT_PASS_FILE"
       exit 3
     fi
 
@@ -132,21 +132,21 @@ case "$SUB" in
     _rc=0
     ledger_preflight || _rc=$?
     case "${_rc}" in
-      0) info "判定：${K8SPREP_LEDGER_MSG} —— 可以直接 ./k8s-prep check" ;;
-      3) warn "判定：${K8SPREP_LEDGER_MSG}"
+      0) info "判定：${KT_LEDGER_MSG} —— 可以直接 ./kt check" ;;
+      3) warn "判定：${KT_LEDGER_MSG}"
          dim "  只跑 check 也能过（要 sudo 口令）；apply 前补上 vault_default_become_password" ;;
-      1) warn "判定：${K8SPREP_LEDGER_MSG}"
-         dim "  改完再执行 ./k8s-prep vault status 复查，仍不对就核对上面「实际生效字段」" ;;
-      4) warn "判定：${K8SPREP_LEDGER_MSG}"
+      1) warn "判定：${KT_LEDGER_MSG}"
+         dim "  改完再执行 ./kt vault status 复查，仍不对就核对上面「实际生效字段」" ;;
+      4) warn "判定：${KT_LEDGER_MSG}"
          dim "  能用（按主机/组覆盖的凭据生效），但清单里没覆盖到的主机会登录失败" ;;
-      *) warn "判定：${K8SPREP_LEDGER_MSG}" ;;
+      *) warn "判定：${KT_LEDGER_MSG}" ;;
     esac
     ;;
 
   check)
-    [[ -f "$VAULT_FILE" ]] || die "缺少 $VAULT_FILE，请先执行 ./k8s-prep vault init"
+    [[ -f "$VAULT_FILE" ]] || die "缺少 $VAULT_FILE，请先执行 ./kt vault init"
     head -n 1 "$VAULT_FILE" | grep -q '^\$ANSIBLE_VAULT' \
-      || die "$VAULT_FILE 是明文，请执行：./k8s-prep vault encrypt"
+      || die "$VAULT_FILE 是明文，请执行：./kt vault encrypt"
     ensure_vault_password
     ansible-vault view "${VAULT_ARGS[@]}" "$VAULT_FILE" >/dev/null \
       && info "✓ 台账已加密，口令可用"

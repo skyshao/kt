@@ -20,13 +20,13 @@ kv hosts_self "$(getent hosts "$(hostname -s)" 2>/dev/null | awk '{print $1}' | 
 kv hosts_localhost "$(getent hosts localhost 2>/dev/null | awk '{print $1}' | paste -sd, -)"
 kv nsswitch_hosts "$(awk '/^hosts:/{ $1=""; print }' /etc/nsswitch.conf 2>/dev/null)"
 kv hosts_file_lines "$(grep -vcE '^\s*(#|$)' /etc/hosts 2>/dev/null)"
-kv hosts_managed_marker "$(grep -c 'K8S-PREP NODES' /etc/hosts 2>/dev/null || echo 0)"
+kv hosts_managed_marker "$(grep -c 'KT NODES' /etc/hosts 2>/dev/null || echo 0)"
 
 # 是否存在 127.0.1.1 这类「只给本机看」的映射（不少发行版默认有，K8s 场景应改成真实 IP）
 kv hosts_loopback_alias "$(awk -v h="$(hostname -s)" '$1 ~ /^127\./ && $0 ~ h {print $1; exit}' /etc/hosts 2>/dev/null)"
 
-# ---- 节点名互相解析（K8SPREP_PEERS 形如 "host1=10.0.0.1 host2=10.0.0.2"）----
-for spec in ${K8SPREP_PEERS:-}; do
+# ---- 节点名互相解析（KT_PEERS 形如 "host1=10.0.0.1 host2=10.0.0.2"）----
+for spec in ${KT_PEERS:-}; do
   name="${spec%%=*}"
   want="${spec#*=}"
   got="$(getent hosts "$name" 2>/dev/null | awk 'NR==1{print $1}')"

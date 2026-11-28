@@ -9,8 +9,8 @@ source ./lib/common.sh
 
 usage() {
   cat <<'EOF'
-用法: ./k8s-prep exec -a "命令" [参数]
-      ./k8s-prep exec "命令"
+用法: ./kt exec -a "命令" [参数]
+      ./kt exec "命令"
 
 参数:
   -g, --group TARGET     目标主机：组名 / 主机名 / 'bj-test-*' / all
@@ -24,11 +24,11 @@ usage() {
   -v|-vv|-vvv            详细输出
 
 示例:
-  ./k8s-prep exec -g all -a 'uptime'
-  ./k8s-prep exec -g k8s_worker -a 'ss -lntp' -f 30
-  ./k8s-prep exec -g all -m systemd -a 'name=chronyd state=restarted' -b
+  ./kt exec -g all -a 'uptime'
+  ./kt exec -g k8s_worker -a 'ss -lntp' -f 30
+  ./kt exec -g all -m systemd -a 'name=chronyd state=restarted' -b
 
-传文件用 cp / fetch（./k8s-prep cp -h）
+传文件用 cp / fetch（./kt cp -h）
 EOF
 }
 
@@ -70,7 +70,7 @@ require_vault
 ensure_vault_password
 mapfile -t VAULT_ARGS < <(vault_args)
 
-CMD=(ansible -i "$K8SPREP_INVENTORY" "$K8SPREP_TARGET" "${VAULT_ARGS[@]}")
+CMD=(ansible -i "$KT_INVENTORY" "$KT_TARGET" "${VAULT_ARGS[@]}")
 [[ -n "$FORKS" ]]   && CMD+=(--forks "$FORKS")
 [[ -n "$VERBOSE" ]] && CMD+=("$VERBOSE")
 $BECOME && CMD+=(--become)
@@ -81,8 +81,8 @@ if $LIST_ONLY; then
 fi
 
 CMD+=(-m "$MODULE" -a "$ARGS")
-LOG_FILE="${K8SPREP_ROOT}/logs/exec-${K8SPREP_RUN_ID}.log"
-info "目标：${K8SPREP_TARGET} | 模块：${MODULE}"
+LOG_FILE="${KT_ROOT}/logs/exec-${KT_RUN_ID}.log"
+info "目标：${KT_TARGET} | 模块：${MODULE}"
 dim "命令：${ARGS}"
 dim "日志：${LOG_FILE}"
 set +e

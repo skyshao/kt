@@ -1,9 +1,9 @@
 # ============================================================================
 # 加密登录台账（ansible-vault）
 #
-#  ./k8s-prep init          由本模板生成 group_vars/all/vault.yml 并加密
-#  ./k8s-prep vault edit    填现场凭据
-#  ./k8s-prep vault status  看实际生效的字段（口令只显示长度）
+#  ./kt init          由本模板生成 group_vars/all/vault.yml 并加密
+#  ./kt vault edit    填现场凭据
+#  ./kt vault status  看实际生效的字段（口令只显示长度）
 #
 #  按组 / 按主机覆盖：只写要覆盖的字段，用不到就留 {}
 #  优先级：vault_credentials.<主机名> > vault_group_credentials.<组名> > vault_default_*

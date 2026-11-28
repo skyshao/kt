@@ -63,7 +63,7 @@
            'level': ('ok' if (probe['hostname'] | default('')) == inventory_hostname else 'warn'),
            'item': '主机名',
            'detail': '实际 ' ~ (probe['hostname'] | default('?')) ~ '，清单 ' ~ inventory_hostname
-                     ~ ('' if (probe['hostname'] | default('')) == inventory_hostname else '  ← 不一致；KubeKey 用 hostname 作节点名，可用 ./k8s-prep apply hosts 对齐')
+                     ~ ('' if (probe['hostname'] | default('')) == inventory_hostname else '  ← 不一致；KubeKey 用 hostname 作节点名，可用 ./kt apply hosts 对齐')
          }] }}
 
 - name: "判定 | 登录账号与提权方式"

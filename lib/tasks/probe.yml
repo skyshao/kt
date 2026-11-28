@@ -7,7 +7,7 @@
 #   - ansible.builtin.include_tasks: "{{ playbook_dir }}/lib/tasks/probe.yml"
 #     vars:
 #       probe_script: time_probe.sh
-#       probe_env: { K8SPREP_XXX: "..." }     # 可选
+#       probe_env: { KT_XXX: "..." }     # 可选
 #
 # 脚本路径按 role_path 显式拼出，不依赖 lookup 的搜索顺序。
 # ============================================================================

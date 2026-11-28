@@ -9,7 +9,7 @@
   vars:
     probe_script: hosts_probe.sh
     probe_env:
-      K8SPREP_PEERS: >-
+      KT_PEERS: >-
         {{ (ansible_play_hosts | default(groups['all']))
            | zip((ansible_play_hosts | default(groups['all'])) | map('extract', hostvars, 'ansible_host') | list)
            | map('join', '=') | join(' ') }}
@@ -41,7 +41,7 @@
            'item': '主机名对齐',
            'detail': '实际 ' ~ (probe['hostname'] | default('?')) ~ '，清单 ' ~ inventory_hostname
                      ~ ('' if (probe['hostname'] | default('')) == inventory_hostname
-                        else '  ← 可执行 ./k8s-prep apply hosts 对齐（注意：已入集群的节点改名会导致节点重复）')
+                        else '  ← 可执行 ./kt apply hosts 对齐（注意：已入集群的节点改名会导致节点重复）')
          }] }}
 
 - name: "判定 | 本机名解析地址"

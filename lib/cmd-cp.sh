@@ -8,7 +8,7 @@ source ./lib/common.sh
 
 usage() {
   cat <<'EOF'
-用法: ./k8s-prep cp <本地路径> <远端路径> [参数]
+用法: ./kt cp <本地路径> <远端路径> [参数]
 
 参数:
   -g, --group TARGET     目标主机
@@ -20,9 +20,9 @@ usage() {
       --list-hosts       只列出目标主机
 
 示例:
-  ./k8s-prep cp ./probe.sh /tmp/probe.sh -m 0755
-  ./k8s-prep cp ./chrony.conf /etc/chrony.conf -b --backup -g all
-  ./k8s-prep cp ./conf/ /etc/app/ -g all -b
+  ./kt cp ./probe.sh /tmp/probe.sh -m 0755
+  ./kt cp ./chrony.conf /etc/chrony.conf -b --backup -g all
+  ./kt cp ./conf/ /etc/app/ -g all -b
 EOF
 }
 
@@ -72,7 +72,7 @@ require_vault
 ensure_vault_password
 mapfile -t VAULT_ARGS < <(vault_args)
 
-CMD=(ansible -i "$K8SPREP_INVENTORY" "$K8SPREP_TARGET" "${VAULT_ARGS[@]}")
+CMD=(ansible -i "$KT_INVENTORY" "$KT_TARGET" "${VAULT_ARGS[@]}")
 [[ -n "$FORKS"  ]] && CMD+=(--forks "$FORKS")
 $BECOME && CMD+=(--become)
 
@@ -82,8 +82,8 @@ if $LIST_ONLY; then
 fi
 
 CMD+=(-m copy -a "$ARGS")
-LOG_FILE="${K8SPREP_ROOT}/logs/cp-${K8SPREP_RUN_ID}.log"
-info "分发：${SRC}  ->  ${K8SPREP_TARGET}:${DEST}"
+LOG_FILE="${KT_ROOT}/logs/cp-${KT_RUN_ID}.log"
+info "分发：${SRC}  ->  ${KT_TARGET}:${DEST}"
 set +e
 "${CMD[@]}" 2>&1 | tee "$LOG_FILE"
 RC=${PIPESTATUS[0]}
