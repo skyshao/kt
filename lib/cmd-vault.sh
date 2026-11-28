@@ -137,6 +137,8 @@ case "$SUB" in
          dim "  只跑 check 也能过（要 sudo 口令）；apply 前补上 vault_default_become_password" ;;
       1) warn "判定：${K8SPREP_LEDGER_MSG}"
          dim "  改完再执行 ./k8s-prep vault status 复查，仍不对就核对上面「实际生效字段」" ;;
+      4) warn "判定：${K8SPREP_LEDGER_MSG}"
+         dim "  能用（按主机/组覆盖的凭据生效），但清单里没覆盖到的主机会登录失败" ;;
       *) warn "判定：${K8SPREP_LEDGER_MSG}" ;;
     esac
     ;;

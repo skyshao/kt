@@ -11,7 +11,7 @@ export K8SPREP_ROOT
 
 # 版本与提交号：现场排查第一件事是确认「跑的是哪份代码」。
 # 之前踩过：控制机上的工作区停在旧提交，报的是早已修掉的错误，双方对着不同代码讨论。
-K8SPREP_VERSION="0.1.1"
+K8SPREP_VERSION="0.1.2"
 K8SPREP_REV=""
 k8s_prep_rev() {
   if [[ -z "${K8SPREP_REV}" ]]; then
@@ -337,6 +337,7 @@ ledger_mask_dump() {
 }
 
 # 0=有凭据  1=台账里没有任何可用凭据  2=无法判定（解密失败/工具缺失）  3=缺 become 口令
+# 4=默认值仍是占位，但已有按主机/组的覆盖（能用，只是没覆盖到的机器会失败）
 ledger_preflight() {
   K8SPREP_LEDGER_MSG=""
   K8SPREP_LEDGER_HAS_PW=0
@@ -353,17 +354,22 @@ ledger_preflight() {
   # 只按「冒号后面有东西」判断的话 `become_password: ""` 会被算成已填写，
   # 非 root 账号没给 sudo 口令时预检就会给出「become 口令 有」，把真问题盖住，
   # 一直要到 Ansible 建连才报 Missing sudo password。
-  local norm
+  local norm norm_real
   norm="$(sed -E "s/\"\"//g; s/''//g; s/[[:space:]]+#.*\$//" <<<"${content}")"
+  # 还要把「值仍是 CHANGE_ME」的行整行剔掉再统计：
+  # 否则 `vault_default_password: "CHANGE_ME_SSH_PASSWORD"` 会被算成「有口令」，
+  # 于是台账一个字没填也能通过 has_pw 检查（早期版本正好相反，把已经逐台
+  # 填好的台账判成没填，见下面 CHANGE_ME 分支的注释）。
+  norm_real="$(grep -v 'CHANGE_ME' <<<"${norm}" || true)"
 
   # 字段名必须落在「行首 / 空白 / 花括号 / 逗号」之后：
   #   `become_password:` 前面是字母 e，不会被当成 password；
   #   `vault_default_password:` 前面是下划线，用左侧分支显式覆盖。
   # 值必须是非空白、非注释、非 , } 的字符（flow 样式留空会剩下一个逗号）。
   local _v='[[:space:]]*[^[:space:]#,}]'
-  if grep -qE "(^|[[:space:]{,])(vault_default_password|password):${_v}" <<<"${norm}"; then has_pw=1; fi
-  if grep -qE "(^|[[:space:]{,])(vault_default_key_file|key_file):${_v}" <<<"${norm}"; then has_key=1; fi
-  if grep -qE "(^|[[:space:]{,])(vault_default_become_password|become_password):${_v}" <<<"${norm}"; then has_become=1; fi
+  if grep -qE "(^|[[:space:]{,])(vault_default_password|password):${_v}" <<<"${norm_real}"; then has_pw=1; fi
+  if grep -qE "(^|[[:space:]{,])(vault_default_key_file|key_file):${_v}" <<<"${norm_real}"; then has_key=1; fi
+  if grep -qE "(^|[[:space:]{,])(vault_default_become_password|become_password):${_v}" <<<"${norm_real}"; then has_become=1; fi
 
   # 还是模板占位值：登录必然失败，而且报错只会是 Permission denied，很难联想到台账没改。
   # 只看生效行 —— 模板头部的说明文字里本来就有「CHANGE_ME」这个词（"是不是还是 CHANGE_ME"），
@@ -372,6 +378,17 @@ ledger_preflight() {
   active="$(ledger_active "${content}")"
   if hits="$(grep -E 'CHANGE_ME' <<<"${active}")"; then
     hits="$(sed -E 's/CHANGE_ME[^"]*/<占位值>/g; s/^[[:space:]]*/  /' <<<"${hits}")"
+    # 默认值没改，但已经按主机/组逐条填了真实凭据 —— 现场最常见就是这种：
+    # 只在 vault_credentials 里写三台，default_* 懒得动。
+    # 早期只看 CHANGE_ME 就 return 1，结果 exec 三台全通、ping 却直接 die。
+    if ((has_pw || has_key)); then
+      K8SPREP_LEDGER_HAS_PW=${has_pw}
+      K8SPREP_LEDGER_HAS_KEY=${has_key}
+      K8SPREP_LEDGER_HAS_BECOME=${has_become}
+      K8SPREP_LEDGER_MSG="默认值仍是模板占位值（只对没被 vault_credentials / vault_group_credentials 覆盖的主机生效）：
+${hits}"
+      return 4
+    fi
     K8SPREP_LEDGER_MSG="台账里这些字段还是模板占位值 CHANGE_ME：
 ${hits}"
     return 1
@@ -390,9 +407,14 @@ ${hits}"
 
   # 非 root 账号（Ubuntu 的 ubuntu 账号是典型）没填 sudo 口令时，所有需要提权的地方都会卡住。
   # 注意 check 也要提权：探针要读 /etc/ssh/sshd_config、/etc/sudoers.d 等 root 文件。
+  # root 直连压根不走 sudo，缺 become 口令不算问题 —— 早期不分账号一律告警，
+  # 现场在 root 上反复被告知「补 sudo 口令」，纯属噪音。
   # 这里只给 warn 不阻断：root 直连、或目标机配了 NOPASSWD 免密 sudo 的场景本来就不需要它。
-  if ((has_become == 0)); then
-    K8SPREP_LEDGER_MSG="密码/私钥已配置，但没有 vault_default_become_password —— 登录账号不是 root、且 sudo 要口令时会卡在 sudo 密码提示（root 直连或 NOPASSWD 免密可忽略）"
+  local default_user
+  default_user="$(grep -m1 '^vault_default_user:' <<<"${content}" \
+    | sed -E "s/^[^:]*:[[:space:]]*//; s/[[:space:]]*#.*\$//; s/[\"']//g")"
+  if ((has_become == 0)) && [[ "${default_user}" != "root" ]]; then
+    K8SPREP_LEDGER_MSG="密码/私钥已配置，但登录账号 ${default_user} 不是 root 且没填 become 口令 —— sudo 要口令时会卡在密码提示（配了 NOPASSWD 免密可忽略）"
     return 3
   fi
 

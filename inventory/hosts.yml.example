@@ -4,38 +4,28 @@
 #
 # ⚠ 下面的 IP 是示例，必须换成现场真实地址（取地址：./k8s-prep exec -g all -a 'hostname -I'）
 #
-# 需要改的只有两处：ansible_host，以及每台机器归到哪个组。
-# 全参数写法（netcheck_addr / node_arch / ansible_python_interpreter 等）见
-# docs/01-配置清单.md 第 1 节。
-#
 # 主机名规则：^[a-z0-9]([-a-z0-9]*[a-z0-9])?$，长度 ≤ 63。
 # KubeKey 直接用 hostname 作为节点名，装完再改集群就认不到了。
+# 全参数写法（netcheck_addr / node_arch / ansible_python_interpreter 等）见
+# docs/01-配置清单.md 第 1 节。
 # ============================================================================
-
 all:
-  vars:
-    # 目标机需要 python3；极简系统可改成 /usr/libexec/platform-python
+  vars:      # 全局配置
     ansible_python_interpreter: /usr/bin/python3
+    # node_arch: arm64    # arm环境可以全局定义
 
-  children:
-    # 控制面（etcd 高可用建议 3 台）
+  children:  # 定义分组
     k8s_master:
       hosts:
-        bj-test-cpu-master01:
-          ansible_host: 192.168.136.141
-        bj-test-cpu-master02:
-          ansible_host: 192.168.136.142
-        bj-test-cpu-master03:
-          ansible_host: 192.168.136.143
+        master1:
+          ansible_host: 10.50.1.170
 
-    # 计算节点
     k8s_worker:
       hosts:
-        bj-test-cpu-worker01:
-          ansible_host: 192.168.136.151
-        bj-test-cpu-worker02:
-          ansible_host: 192.168.136.152
-        # ARM 节点多一行（x86 不用写，默认按 amd64 判）：
+        node2:
+          ansible_host: 10.50.1.140
+        node3:
+          ansible_host: 10.50.1.141
         # bj-test-npu-910c-node01:
         #   ansible_host: 192.168.136.161
-        #   node_arch: arm64
+        #   node_arch: arm64    # arm节点多一行（默认为x86可不写）

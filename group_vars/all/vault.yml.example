@@ -1,30 +1,25 @@
----
 # ============================================================================
 # 加密登录台账（ansible-vault）
 #
-#   ./k8s-prep init          由本模板生成 group_vars/all/vault.yml 并加密
-#   ./k8s-prep vault edit    填现场凭据
-#   ./k8s-prep vault status  看实际生效的字段（口令只显示长度）
+#  ./k8s-prep init          由本模板生成 group_vars/all/vault.yml 并加密
+#  ./k8s-prep vault edit    填现场凭据
+#  ./k8s-prep vault status  看实际生效的字段（口令只显示长度）
 #
-# 绝大多数现场只改下面三行就够了。
+#  按组 / 按主机覆盖：只写要覆盖的字段，用不到就留 {}
+#  优先级：vault_credentials.<主机名> > vault_group_credentials.<组名> > vault_default_*
 # ============================================================================
-
 vault_default_user: root
 vault_default_password: "CHANGE_ME_SSH_PASSWORD"
-vault_default_become_password: ""      # root 留空；非 root 账号填 sudo 口令
+vault_default_become_password: ""             # root 留空；非 root 账号填 sudo 口令
 vault_default_port: 22
-vault_default_key_file: ""             # 用私钥登录时填路径，并把 password 留空
-
-# 按组 / 按主机覆盖：只写要覆盖的字段，用不到就留 {}
-# 优先级：vault_credentials.<主机名> > vault_group_credentials.<组名> > vault_default_*
-vault_group_credentials: {}
-#  vault_group_credentials:
-#    k8s_master: { user: root, password: "..." }
-
-vault_credentials: {}
-#  vault_credentials:
-#    bj-test-cpu-worker01: { user: admin, password: "...", become_password: "...", port: 2222 }
-
+#vault_default_key_file: "/root/.ssh/id_rsa"   # 用私钥登录时填路径
+#vault_group_credentials:
+#  k8s_master: { user: ubuntu, password: "123", become_password: "123", port: 22 }
+#  k8s_worker: { user: root, password: "Zgmh@9000" }
+#vault_credentials:
+#  master1: { user: ubuntu, password: "123", become_password: "123", port: 22 }
+#  node2: { user: root, password: "Zgmh@9000", become_password: "", port: 22 }
+#  node3: { user: root, password: "Zgmh@9000", become_password: "", port: 22 }
 # 内网镜像仓库账号：只用于生成 containerd certs.d/hosts.toml，不用于登录
 vault_registry_username: ""
 vault_registry_password: ""

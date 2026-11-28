@@ -222,6 +222,9 @@ if ((_led_rc == 1)); then
 elif ((_led_rc == 3)); then
   warn "登录台账：${K8SPREP_LEDGER_MSG}"
   dim "  check 也要提权（探针读 /etc/ssh/sshd_config 等 root 文件）；目标机配了 NOPASSWD 免密 sudo 时可忽略"
+elif ((_led_rc == 4)); then
+  warn "登录台账：${K8SPREP_LEDGER_MSG}"
+  dim "  逐台/按组覆盖过的主机不受影响；没覆盖到的会拿占位口令登录，报 Permission denied"
 elif ((_led_rc == 0)); then
   dim "登录台账：${K8SPREP_LEDGER_MSG}"
 else

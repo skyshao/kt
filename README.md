@@ -94,15 +94,19 @@ help        帮助
 
 ```yaml
 all:
-  children:
+  vars:      # 全局配置
+    ansible_python_interpreter: /usr/bin/python3
+  children:  # 定义分组
     k8s_master:
       hosts:
-        bj-test-cpu-master01:
-          ansible_host: 192.168.136.141
+        master1:
+          ansible_host: 10.50.1.170
     k8s_worker:
       hosts:
-        bj-test-cpu-worker01:
-          ansible_host: 192.168.136.151
+        node2:
+          ansible_host: 10.50.1.140
+        node3:
+          ansible_host: 10.50.1.141
 ```
 
 全参数写法（`netcheck_addr` / `node_arch` / `ansible_python_interpreter`）见 `docs/01` §1.1。

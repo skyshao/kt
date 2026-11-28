@@ -173,6 +173,9 @@ if [[ -f "${K8SPREP_VAULT_FILE}" ]]; then
        note "补一行 vault_default_become_password（通常与登录口令相同），否则 sudo 会卡住"
        note "Ubuntu 的 ubuntu 账号就是这样：root 无口令，只能登录后 sudo -i，必须给 sudo 口令"
        note "目标机已配 NOPASSWD 免密 sudo 的可以不填" ;;
+    4) wt "台账内容：${K8SPREP_LEDGER_MSG}"
+       note "逐台/按组覆盖过的主机不受影响；没覆盖到的会拿占位口令去登录，报 Permission denied"
+       note "要么把 vault_default_* 也改成现场真实值，要么在 vault_credentials 里补全每台" ;;
     1) ng "台账内容是空的 —— 所有节点都会认证失败"
        note "./k8s-prep vault edit 填 vault_default_user / vault_default_password / vault_default_become_password"
        note "字段说明见 group_vars/all/vault.yml.example" ;;
