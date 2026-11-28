@@ -94,9 +94,9 @@ help        帮助
 
 ```yaml
 all:
-  vars:      # 全局配置
+  vars:      # global vars
     ansible_python_interpreter: /usr/bin/python3
-  children:  # 定义分组
+  children:  # define groups
     k8s_master:
       hosts:
         master1: { ansible_host: 10.50.1.170 }

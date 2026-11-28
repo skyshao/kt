@@ -1,20 +1,12 @@
----
 # ============================================================================
 # 节点清单 —— 最小配置：一行一台，只写主机名 + ansible_host。
-#
-# ⚠ 下面的 IP 是示例，必须换成现场真实地址（取地址：./kt exec -g all -a 'hostname -I'）
-#
-# 主机名规则：^[a-z0-9]([-a-z0-9]*[a-z0-9])?$，长度 ≤ 63。
-# KubeKey 直接用 hostname 作为节点名，装完再改集群就认不到了。
-# 要加字段就在同一行里用逗号分隔（见文件末尾注释），全部参数见
-# docs/01-配置清单.md 第 1 节。
 # ============================================================================
 all:
-  vars:      # 全局配置
+  vars:      # global vars
     ansible_python_interpreter: /usr/bin/python3
     # node_arch: arm64    # arm环境可以全局定义
 
-  children:  # 定义分组
+  children:  # define groups
     k8s_master:
       hosts:
         master1: { ansible_host: 10.50.1.170 }

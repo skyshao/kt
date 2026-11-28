@@ -8,18 +8,21 @@
 #  按组 / 按主机覆盖：只写要覆盖的字段，用不到就留 {}
 #  优先级：vault_credentials.<主机名> > vault_group_credentials.<组名> > vault_default_*
 # ============================================================================
+# default credentials
 vault_default_user: root
 vault_default_password: "CHANGE_ME_SSH_PASSWORD"
 vault_default_become_password: ""             # root 留空；非 root 账号填 sudo 口令
 vault_default_port: 22
 #vault_default_key_file: "/root/.ssh/id_rsa"   # 用私钥登录时填路径
+# groups credentials
 #vault_group_credentials:
 #  k8s_master: { user: ubuntu, password: "123", become_password: "123", port: 22 }
 #  k8s_worker: { user: root, password: "Zgmh@9000" }
+# hosts credentials
 #vault_credentials:
 #  master1: { user: ubuntu, password: "123", become_password: "123", port: 22 }
 #  node2: { user: root, password: "Zgmh@9000", become_password: "", port: 22 }
 #  node3: { user: root, password: "Zgmh@9000", become_password: "", port: 22 }
-# 内网镜像仓库账号：只用于生成 containerd certs.d/hosts.toml，不用于登录
+# harbor credentials：只用于生成 containerd certs.d/hosts.toml，不用于登录
 vault_registry_username: ""
 vault_registry_password: ""

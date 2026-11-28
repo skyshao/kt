@@ -11,7 +11,7 @@ export KT_ROOT
 
 # 版本与提交号：现场排查第一件事是确认「跑的是哪份代码」。
 # 之前踩过：控制机上的工作区停在旧提交，报的是早已修掉的错误，双方对着不同代码讨论。
-KT_VERSION="0.2.0"
+KT_VERSION="0.2.1"
 KT_REV=""
 kt_rev() {
   if [[ -z "${KT_REV}" ]]; then
@@ -354,8 +354,13 @@ ledger_preflight() {
   # 只按「冒号后面有东西」判断的话 `become_password: ""` 会被算成已填写，
   # 非 root 账号没给 sudo 口令时预检就会给出「become 口令 有」，把真问题盖住，
   # 一直要到 Ansible 建连才报 Missing sudo password。
+  # 先走 ledger_active 剔掉「整行注释」和行尾注释，再归一化空字符串字面量。
+  # 为什么必须先剥整行注释：模板里第 2、3 层是注释状态的示例
+  # （`#  master1: { user: ubuntu, password: "123" }`），不剥的话 password 会被
+  # 统计成「已填写」，于是照模板新建的空台账被判成 4（有逐台覆盖），
+  # ping 不阻断就直奔节点，最后报一屏 Permission denied。
   local norm norm_real
-  norm="$(sed -E "s/\"\"//g; s/''//g; s/[[:space:]]+#.*\$//" <<<"${content}")"
+  norm="$(ledger_active "${content}" | sed -E "s/\"\"//g; s/''//g")"
   # 还要把「值仍是 CHANGE_ME」的行整行剔掉再统计：
   # 否则 `vault_default_password: "CHANGE_ME_SSH_PASSWORD"` 会被算成「有口令」，
   # 于是台账一个字没填也能通过 has_pw 检查（早期版本正好相反，把已经逐台
