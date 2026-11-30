@@ -115,7 +115,7 @@
             mode: '0644'
           notify: 重启 containerd
 
-    - name: containerd | 已有 config.toml 时按需补全 registry.config_path
+    - name: containerd | 已有 config.toml 时按需补全 registry.config_path（并清理冲突的 mirrors/configs）
       ansible.builtin.command:
         argv:
           - python3
@@ -126,18 +126,29 @@
             if not os.path.isfile(conf_path):
                 sys.exit(0)
             txt = open(conf_path, 'r', encoding='utf-8').read()
-            if re.search(r'^\s*config_path\s*=\s*["\']' + re.escape(certs_dir) + r'["\']', txt, re.M):
-                print('UNCHANGED')
-                sys.exit(0)
-            if re.search(r'^\s*config_path\s*=', txt, re.M):
-                new_txt = re.sub(r'^(\s*config_path\s*=).*$', r'\1 "' + certs_dir + '"', txt, count=1, flags=re.M)
+            # 1. 移除与 config_path 冲突的旧版 registry.mirrors / registry.configs 段
+            legacy_pat = re.compile(r'^\s*\[plugins\.["\']io\.containerd\.(?:cri\.v1\.images|grpc\.v1\.cri)["\']\.registry\.(?:mirrors|configs)\b')
+            any_sec = re.compile(r'^\s*\[')
+            kept = []
+            skip = False
+            for line in txt.splitlines(True):
+                if any_sec.match(line):
+                    skip = bool(legacy_pat.match(line))
+                if not skip:
+                    kept.append(line)
+            new_txt = ''.join(kept)
+            # 2. 确保 config_path = certs_dir
+            if re.search(r'^\s*config_path\s*=\s*["\']' + re.escape(certs_dir) + r'["\']', new_txt, re.M):
+                pass
+            elif re.search(r'^\s*config_path\s*=', new_txt, re.M):
+                new_txt = re.sub(r'^(\s*config_path\s*=).*$', r'\1 "' + certs_dir + '"', new_txt, count=1, flags=re.M)
             else:
                 sec = "[plugins.'io.containerd.cri.v1.images'.registry]" if major == '2' else '[plugins."io.containerd.grpc.v1.cri".registry]'
                 pat = re.compile(r'^(\s*\[plugins\.["\']io\.containerd\.(?:cri\.v1\.images|grpc\.v1\.cri)["\']\.registry\]\s*)$', re.M)
-                if pat.search(txt):
-                    new_txt = pat.sub(r'\1\n  config_path = "' + certs_dir + '"', txt, count=1)
+                if pat.search(new_txt):
+                    new_txt = pat.sub(r'\1\n  config_path = "' + certs_dir + '"', new_txt, count=1)
                 else:
-                    new_txt = txt.rstrip() + f'\n\n{sec}\n  config_path = "{certs_dir}"\n'
+                    new_txt = new_txt.rstrip() + f'\n\n{sec}\n  config_path = "{certs_dir}"\n'
             if new_txt == txt:
                 print('UNCHANGED')
                 sys.exit(0)
@@ -157,7 +168,6 @@
         - not (runtime_apply_containerd_config | default(false) | bool)
         - runtime_containerd_ensure_config_path | default(true) | bool
         - (probe['containerd_conf'] | default('none')) != 'none'
-        - (probe['config_path'] | default('')) != (runtime_certs_dir | default('/etc/containerd/certs.d'))
       notify: 重启 containerd
 
     - name: containerd | 创建 certs.d/<registry> 目录
