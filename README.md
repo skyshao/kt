@@ -48,6 +48,7 @@ vim inventory/hosts.yml     # 填写主机名与 ansible_host
 ./kt apply time --dry-run --diff
 ./kt apply time
 ./kt apply runtime -e runtime_apply_containerd_config=true
+./kt apply runtime -e runtime_apply_certs_d=true
 ./kt apply runtime -e runtime_apply_docker_config=true
 
 # 4) 镜像拷贝与批量 load（支持多架构 --all 或指定架构 --arch）

@@ -1,13 +1,26 @@
 # 由 kt 生成（run_id={{ prep_run_id }}）
 # containerd 会把 <certs.d>/<仓库域名>/hosts.toml 作为该仓库的客户端配置。
-server = "{{ runtime_registry_host }}"
+{% set _reg_host = _reg.host %}
+{% set _reg_scheme = _reg.scheme | default('https') %}
+{% set _reg_tls = _reg.tls_mode | default('verify') %}
+{% set _reg_dir = (runtime_certs_dir | default('/etc/containerd/certs.d')) ~ '/' ~ _reg_host %}
+{% set _vault_map = (vault_registry_credentials | default({}, true)).get(_reg_host, {}) %}
+{% set _use_vault = _reg.use_vault | default(true) | bool %}
+{% set _reg_user = _reg.username | default('', true) or (_vault_map.username | default('', true) if _use_vault else '') or (vault_registry_username | default('', true) if _use_vault else '') %}
+{% set _reg_pass = _reg.password | default('', true) or (_vault_map.password | default('', true) if _use_vault else '') or (vault_registry_password | default('', true) if _use_vault else '') %}
+server = "{{ _reg_scheme }}://{{ _reg_host }}"
 
-[host."{{ 'http' if runtime_registry_plain_http | default(true) | bool else 'https' }}://{{ runtime_registry_host }}"]
+[host."{{ _reg_scheme }}://{{ _reg_host }}"]
   capabilities = ["pull", "resolve", "push"]
-{% if runtime_registry_plain_http | default(true) | bool %}
+{% if _reg_scheme == 'https' and _reg_tls == 'skip_verify' %}
   skip_verify = true
+{% elif _reg_scheme == 'https' and _reg_tls == 'ca' %}
+  ca = "{{ _reg_dir }}/ca.crt"
 {% endif %}
-{% if (vault_registry_username | default('') | length) > 0 %}
-  [host."{{ 'http' if runtime_registry_plain_http | default(true) | bool else 'https' }}://{{ runtime_registry_host }}".header]
-    authorization = "Basic {{ (vault_registry_username ~ ':' ~ vault_registry_password) | b64encode }}"
+{% if (_reg.client_cert | default('') | length) > 0 and (_reg.client_key | default('') | length) > 0 %}
+  client = [["{{ _reg_dir }}/client.crt", "{{ _reg_dir }}/client.key"]]
+{% endif %}
+{% if (_reg_user | length) > 0 %}
+  [host."{{ _reg_scheme }}://{{ _reg_host }}".header]
+    authorization = "Basic {{ (_reg_user ~ ':' ~ _reg_pass) | b64encode }}"
 {% endif %}

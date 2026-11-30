@@ -28,10 +28,35 @@ runtime_containerd_templates:
   "2": "containerd-v2.toml.j2"            # containerd 2.x（version = 3，io.containerd.cri.v1.*）
 
 # apply 动作细粒度开关（改前均自动备份到 backup/runtime/）
-runtime_apply_containerd_config: false    # true=按上面版本映射渲染并写入 /etc/containerd/config.toml
-runtime_apply_certs_d: false              # true=预置 certs.d/<registry>/hosts.toml（1.6+ 与 2.x 通用）
+runtime_apply_containerd_config: false    # true=按上面版本映射全量渲染并写入 /etc/containerd/config.toml
+runtime_apply_certs_d: false              # true=预置 certs.d/<registry>/hosts.toml 及证书（1.6+ 与 2.x 通用）
+runtime_containerd_ensure_config_path: true  # apply_certs_d=true 时若 config.toml 缺失或未设 config_path，自动补全
 
-# 内网镜像仓库（供 certs.d/hosts.toml 与 docker insecure-registries 使用）
+# 镜像仓库信任列表（支持多仓库；用户名/密码建议放 vault.yml 的 vault_registry_* 中）
+# 每个条目支持字段：
+#   host        : 仓库地址（必填），如 harbor.local:5000
+#   scheme      : https（默认）或 http
+#   tls_mode    : verify（默认校验证书）| skip_verify（忽略证书）| ca（指定 CA 证书文件）
+#   ca_file     : tls_mode=ca 时控制机本地 CA 证书路径（如 files/certs/harbor-ca.crt），将分发到节点
+#   client_cert : 可选，控制机本地客户端证书路径（双向 TLS）
+#   client_key  : 可选，控制机本地客户端私钥路径（双向 TLS）
+#   use_vault   : true（默认）=从 vault.yml 读取凭据（优先 vault_registry_credentials[host]，其次全局 vault_registry_username/password）
+#   username    : 可选，直接指定用户名（不建议明文，优先用 vault.yml）
+#   password    : 可选，直接指定密码（不建议明文，优先用 vault.yml）
+runtime_registries: []
+# 示例：
+# runtime_registries:
+#   - host: harbor.local:5000
+#     scheme: https
+#     tls_mode: skip_verify
+#     use_vault: true
+#   - host: registry.corp.internal
+#     scheme: https
+#     tls_mode: ca
+#     ca_file: files/certs/corp-ca.crt
+#     use_vault: true
+
+# 兼容旧版单仓库简写（当 runtime_registries 为空时生效）
 runtime_registry_host: ""                 # 例：harbor.local:5000
 runtime_registry_plain_http: true         # true=HTTP 或自签 HTTPS（skip_verify）
 

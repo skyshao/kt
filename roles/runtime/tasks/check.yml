@@ -76,17 +76,86 @@
          }] }}
   when: (probe['containerd_bin'] | default('none')) != 'none'
 
+- name: 计算生效的仓库信任清单
+  ansible.builtin.set_fact:
+    _effective_registries: >-
+      {{ runtime_registries if (runtime_registries | default([]) | length) > 0
+         else ([{
+                'host': runtime_registry_host,
+                'scheme': ('http' if (runtime_registry_plain_http | default(true) | bool) else 'https'),
+                'tls_mode': ('skip_verify' if (runtime_registry_plain_http | default(true) | bool) else 'verify'),
+                'use_vault': true
+              }] if (runtime_registry_host | default('') | length) > 0 else []) }}
+
+- name: "采集 | containerd certs.d 仓库信任明细"
+  ansible.builtin.command:
+    argv:
+      - python3
+      - -c
+      - |
+        import json, os, sys
+        certs_dir, regs_json = sys.argv[1:3]
+        regs = json.loads(regs_json)
+        res = []
+        for r in regs:
+            host = r.get('host', '')
+            scheme = r.get('scheme', 'https')
+            tls = r.get('tls_mode', 'verify')
+            rdir = os.path.join(certs_dir, host)
+            ht = os.path.join(rdir, 'hosts.toml')
+            ca = os.path.join(rdir, 'ca.crt')
+            if not os.path.isfile(ht):
+                res.append({'host': host, 'ok': False, 'msg': 'hosts.toml 缺失'})
+                continue
+            txt = open(ht, 'r', encoding='utf-8', errors='ignore').read()
+            issues = []
+            if scheme == 'http' and 'http://' + host not in txt:
+                issues.append('未配置 http:// 地址')
+            if scheme == 'https' and tls == 'skip_verify' and 'skip_verify = true' not in txt:
+                issues.append('未配置 skip_verify = true')
+            if scheme == 'https' and tls == 'ca':
+                if 'ca =' not in txt:
+                    issues.append('hosts.toml 未引用 ca 证书')
+                elif not os.path.isfile(ca):
+                    issues.append('ca.crt 文件缺失')
+            if r.get('expect_auth') and 'authorization =' not in txt:
+                issues.append('未配置认证头')
+            if issues:
+                res.append({'host': host, 'ok': False, 'msg': '，'.join(issues)})
+            else:
+                res.append({'host': host, 'ok': True, 'msg': f'{scheme}/{tls}' + (' + auth' if 'authorization =' in txt else '')})
+        print(json.dumps(res, ensure_ascii=False))
+      - "{{ runtime_certs_dir | default('/etc/containerd/certs.d') }}"
+      - >-
+        {% set _out = [] -%}
+        {% for r in _effective_registries -%}
+        {%   set _vm = (vault_registry_credentials | default({}, true)).get(r.host, {}) -%}
+        {%   set _uv = r.use_vault | default(true) | bool -%}
+        {%   set _u = r.username | default('', true) or (_vm.username | default('', true) if _uv else '') or (vault_registry_username | default('', true) if _uv else '') -%}
+        {%   set _ = _out.append({'host': r.host, 'scheme': r.scheme | default('https'), 'tls_mode': r.tls_mode | default('verify'), 'expect_auth': (_u | length) > 0}) -%}
+        {% endfor -%}
+        {{ _out | to_json }}
+  register: _certs_d_probe
+  changed_when: false
+  check_mode: false
+  when:
+    - (probe['containerd_bin'] | default('none')) != 'none'
+    - (_effective_registries | length) > 0
+
 - name: "判定 | containerd 仓库信任与 sandbox"
   ansible.builtin.set_fact:
     _cf: >-
       {{ _cf + [{
-           'level': ('warn' if ((runtime_registry_host | default('') | length) > 0 and (probe['certs_d'] | default('no')) != 'yes')
+           'level': ('warn' if ((_effective_registries | length) > 0 and (probe['config_path'] | default('')) != (runtime_certs_dir | default('/etc/containerd/certs.d')))
+                             or ((_certs_d_probe.stdout | default('[]') | from_json | selectattr('ok', 'equalto', false) | list | length) > 0)
                              or ((runtime_sandbox_image | default('') | length) > 0 and (probe['sandbox_image'] | default('')) != (runtime_sandbox_image | default('')))
                      else 'ok'),
            'item': '仓库信任与 sandbox',
-           'detail': 'certs.d=' ~ (probe['certs_d'] | default('no'))
-                     ~ '，config_path=' ~ (probe['config_path'] | default('未设置'))
-                     ~ '，sandbox=' ~ (probe['sandbox_image'] | default('未配置'))
+           'detail': 'config.toml=' ~ ('absent' if (probe['containerd_conf'] | default('none')) == 'none' else 'present')
+                     ~ '，config_path=' ~ (probe['config_path'] | default('未设置') or '未设置')
+                     ~ ('，certs=[' ~ (_certs_d_probe.stdout | default('[]') | from_json | map(attribute='host') | zip(_certs_d_probe.stdout | default('[]') | from_json | map(attribute='msg')) | map('join', ': ') | join('; ')) ~ ']'
+                        if (_effective_registries | length) > 0 else '，certs.d=' ~ (probe['certs_d'] | default('no')))
+                     ~ '，sandbox=' ~ (probe['sandbox_image'] | default('未配置') or '未配置')
          }] }}
   when: (probe['containerd_bin'] | default('none')) != 'none'
 

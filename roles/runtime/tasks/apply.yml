@@ -25,14 +25,20 @@
   ansible.builtin.include_tasks: "{{ playbook_dir }}/lib/tasks/backup.yml"
   vars:
     backup_service: runtime
+    _certs_base: "{{ runtime_certs_dir | default('/etc/containerd/certs.d') }}"
+    _need_conf_backup: >-
+      {{ (runtime_apply_containerd_config | default(false) | bool)
+         or ((runtime_apply_certs_d | default(false) | bool)
+             and (runtime_containerd_ensure_config_path | default(true) | bool)
+             and ((_effective_registries | default([]) | length) > 0)) }}
     backup_files: >-
-      {{ ([runtime_containerd_conf | default('/etc/containerd/config.toml')] if (runtime_apply_containerd_config | default(false) | bool) else [])
-         + ([((runtime_certs_dir | default('/etc/containerd/certs.d')) ~ '/' ~ runtime_registry_host ~ '/hosts.toml')]
-            if ((runtime_apply_certs_d | default(false) | bool) and (runtime_registry_host | default('') | length) > 0) else [])
+      {{ ([runtime_containerd_conf | default('/etc/containerd/config.toml')] if (_need_conf_backup | bool) else [])
+         + ((_effective_registries | default([]) | map(attribute='host') | map('regex_replace', '^(.*)$', _certs_base ~ '/\1/hosts.toml') | list)
+            if ((runtime_apply_certs_d | default(false) | bool) and ((_effective_registries | default([]) | length) > 0)) else [])
          + ([runtime_docker_daemon_json | default('/etc/docker/daemon.json')] if (runtime_apply_docker_config | default(false) | bool) else []) }}
   when:
-    - (runtime_apply_containerd_config | default(false) | bool)
-      or ((runtime_apply_certs_d | default(false) | bool) and (runtime_registry_host | default('') | length) > 0)
+    - (_need_conf_backup | bool)
+      or ((runtime_apply_certs_d | default(false) | bool) and ((_effective_registries | default([]) | length) > 0))
       or (runtime_apply_docker_config | default(false) | bool)
 
 # ---------------------------------------------------------------- 1. containerd 按版本映射写 config.toml
@@ -73,27 +79,150 @@
 - name: containerd | 预置 certs.d 仓库信任
   when:
     - runtime_apply_certs_d | default(false) | bool
-    - (runtime_registry_host | default('') | length) > 0
+    - (_effective_registries | default([]) | length) > 0
   block:
+    - name: containerd | 确保 config.toml 存在（缺失时按主版本模板初始化）
+      when:
+        - _do_containerd | bool
+        - not (runtime_apply_containerd_config | default(false) | bool)
+        - runtime_containerd_ensure_config_path | default(true) | bool
+        - (probe['containerd_conf'] | default('none')) == 'none'
+      block:
+        - name: containerd | 解析版本模板用于初始化 config.toml
+          ansible.builtin.set_fact:
+            _init_tpl: "{{ (runtime_containerd_templates | default({})).get(probe['containerd_major'] | default(''), '') }}"
+
+        - name: containerd | 校验存在该主版本的配置模板
+          ansible.builtin.assert:
+            that:
+              - (_init_tpl | length) > 0
+            fail_msg: "未找到 containerd {{ probe['containerd_major'] | default('unknown') }}.x 对应模板，无法初始化 config.toml"
+            quiet: true
+
+        - name: containerd | 创建 /etc/containerd 目录
+          ansible.builtin.file:
+            path: "{{ (runtime_containerd_conf | default('/etc/containerd/config.toml')) | dirname }}"
+            state: directory
+            mode: '0755'
+
+        - name: containerd | 初始化写入 config.toml（含 config_path）
+          ansible.builtin.template:
+            src: "{{ _init_tpl }}"
+            dest: "{{ runtime_containerd_conf | default('/etc/containerd/config.toml') }}"
+            mode: '0644'
+          notify: 重启 containerd
+
+    - name: containerd | 已有 config.toml 时按需补全 registry.config_path
+      ansible.builtin.command:
+        argv:
+          - python3
+          - -c
+          - |
+            import os, re, sys
+            conf_path, certs_dir, major, check_mode = sys.argv[1:5]
+            if not os.path.isfile(conf_path):
+                sys.exit(0)
+            txt = open(conf_path, 'r', encoding='utf-8').read()
+            if re.search(r'^\s*config_path\s*=\s*["\']' + re.escape(certs_dir) + r'["\']', txt, re.M):
+                print('UNCHANGED')
+                sys.exit(0)
+            if re.search(r'^\s*config_path\s*=', txt, re.M):
+                new_txt = re.sub(r'^(\s*config_path\s*=).*$', r'\1 "' + certs_dir + '"', txt, count=1, flags=re.M)
+            else:
+                sec = "[plugins.'io.containerd.cri.v1.images'.registry]" if major == '2' else '[plugins."io.containerd.grpc.v1.cri".registry]'
+                pat = re.compile(r'^(\s*\[plugins\.["\']io\.containerd\.(?:cri\.v1\.images|grpc\.v1\.cri)["\']\.registry\]\s*)$', re.M)
+                if pat.search(txt):
+                    new_txt = pat.sub(r'\1\n  config_path = "' + certs_dir + '"', txt, count=1)
+                else:
+                    new_txt = txt.rstrip() + f'\n\n{sec}\n  config_path = "{certs_dir}"\n'
+            if new_txt == txt:
+                print('UNCHANGED')
+                sys.exit(0)
+            if check_mode != 'true':
+                with open(conf_path, 'w', encoding='utf-8') as f:
+                    f.write(new_txt)
+            print('CHANGED')
+          - "{{ runtime_containerd_conf | default('/etc/containerd/config.toml') }}"
+          - "{{ runtime_certs_dir | default('/etc/containerd/certs.d') }}"
+          - "{{ probe['containerd_major'] | default('1') }}"
+          - "{{ 'true' if ansible_check_mode else 'false' }}"
+      register: _conf_path_patch
+      changed_when: "'CHANGED' in (_conf_path_patch.stdout | default(''))"
+      check_mode: false
+      when:
+        - _do_containerd | bool
+        - not (runtime_apply_containerd_config | default(false) | bool)
+        - runtime_containerd_ensure_config_path | default(true) | bool
+        - (probe['containerd_conf'] | default('none')) != 'none'
+        - (probe['config_path'] | default('')) != (runtime_certs_dir | default('/etc/containerd/certs.d'))
+      notify: 重启 containerd
+
     - name: containerd | 创建 certs.d/<registry> 目录
       ansible.builtin.file:
-        path: "{{ runtime_certs_dir | default('/etc/containerd/certs.d') }}/{{ runtime_registry_host }}"
+        path: "{{ runtime_certs_dir | default('/etc/containerd/certs.d') }}/{{ _reg.host }}"
         state: directory
         mode: '0755'
+      loop: "{{ _effective_registries }}"
+      loop_control:
+        loop_var: _reg
+        label: "{{ _reg.host }}"
+
+    - name: containerd | 分发仓库 CA 证书（tls_mode=ca）
+      ansible.builtin.copy:
+        src: "{{ _reg.ca_file }}"
+        dest: "{{ runtime_certs_dir | default('/etc/containerd/certs.d') }}/{{ _reg.host }}/ca.crt"
+        mode: '0644'
+      loop: "{{ _effective_registries }}"
+      loop_control:
+        loop_var: _reg
+        label: "{{ _reg.host }}"
+      when:
+        - (_reg.tls_mode | default('verify')) == 'ca'
+        - (_reg.ca_file | default('') | length) > 0
+
+    - name: containerd | 分发仓库客户端证书（双向 TLS）
+      ansible.builtin.copy:
+        src: "{{ _reg.client_cert }}"
+        dest: "{{ runtime_certs_dir | default('/etc/containerd/certs.d') }}/{{ _reg.host }}/client.crt"
+        mode: '0644'
+      loop: "{{ _effective_registries }}"
+      loop_control:
+        loop_var: _reg
+        label: "{{ _reg.host }}"
+      when:
+        - (_reg.client_cert | default('') | length) > 0
+        - (_reg.client_key | default('') | length) > 0
+
+    - name: containerd | 分发仓库客户端私钥（双向 TLS）
+      ansible.builtin.copy:
+        src: "{{ _reg.client_key }}"
+        dest: "{{ runtime_certs_dir | default('/etc/containerd/certs.d') }}/{{ _reg.host }}/client.key"
+        mode: '0600'
+      loop: "{{ _effective_registries }}"
+      loop_control:
+        loop_var: _reg
+        label: "{{ _reg.host }}"
+      when:
+        - (_reg.client_cert | default('') | length) > 0
+        - (_reg.client_key | default('') | length) > 0
 
     - name: containerd | 写入 hosts.toml
       ansible.builtin.template:
         src: hosts.toml.j2
-        dest: "{{ runtime_certs_dir | default('/etc/containerd/certs.d') }}/{{ runtime_registry_host }}/hosts.toml"
+        dest: "{{ runtime_certs_dir | default('/etc/containerd/certs.d') }}/{{ _reg.host }}/hosts.toml"
         mode: '0644'
         backup: true
+      loop: "{{ _effective_registries }}"
+      loop_control:
+        loop_var: _reg
+        label: "{{ _reg.host }}"
 
-- name: containerd | 提示未填写仓库域名
+- name: containerd | 提示未填写仓库列表
   ansible.builtin.debug:
-    msg: "runtime_apply_certs_d=true 但 runtime_registry_host 为空，跳过。请在 group_vars/all/20-runtime.yml 填写内网仓库域名。"
+    msg: "runtime_apply_certs_d=true 但 runtime_registries 与 runtime_registry_host 均为空，跳过。请在 group_vars/all/20-runtime.yml 填写。"
   when:
     - runtime_apply_certs_d | default(false) | bool
-    - (runtime_registry_host | default('') | length) == 0
+    - (_effective_registries | default([]) | length) == 0
 
 # ---------------------------------------------------------------- 3. docker daemon.json 安全合并
 - name: docker | 合并更新 daemon.json

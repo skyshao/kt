@@ -44,3 +44,6 @@ vault_default_port: 22
 # ----------------------------------------------------------------------------
 vault_registry_username: ""
 vault_registry_password: ""
+# 如需按不同仓库域名分别指定账号密码，可取消注释以下映射（优先级高于上方全局默认）：
+#vault_registry_credentials:
+#  "harbor.local:5000": { username: "admin", password: "Harbor12345" }
