@@ -95,16 +95,35 @@ require_skopeo() {
     2) 系统安装：sudo apt-get install -y skopeo  或  sudo dnf install -y skopeo"
 }
 
-# 从加密台账读取 vault_registry_username / vault_registry_password
+# 从加密台账读取仓库凭据：优先按目标域名匹配 vault_registry_credentials，其次回退全局 vault_registry_username/password
 read_vault_registry_creds() {
+  local target_ref="${1:-}"
   require_vault
+  require_python
   ensure_vault_password
-  local content u p
+  local content creds
   content="$(ledger_view)" || die "无法解密台账读取仓库凭据"
-  u="$(awk -F: '/^[[:space:]]*vault_registry_username[[:space:]]*:/{sub(/^[^:]*:[[:space:]]*/,""); sub(/[[:space:]]*#.*$/,""); gsub(/^["'\'']|["'\'']$/,""); print; exit}' <<<"$content")"
-  p="$(awk -F: '/^[[:space:]]*vault_registry_password[[:space:]]*:/{sub(/^[^:]*:[[:space:]]*/,""); sub(/[[:space:]]*#.*$/,""); gsub(/^["'\'']|["'\'']$/,""); print; exit}' <<<"$content")"
-  [[ -n "$u" ]] || die "台账中 vault_registry_username 为空，请先 ./kt vault edit 填写或改用 --dest-creds"
-  printf '%s:%s' "$u" "$p"
+  creds="$(python3 - "$target_ref" <<'PY' <<<"$content"
+import re, sys, yaml
+target = sys.argv[1]
+host = re.sub(r'^[a-zA-Z0-9+.-]+://', '', target).split('/')[0]
+data = yaml.safe_load(sys.stdin.read()) or {}
+reg_map = data.get('vault_registry_credentials') or {}
+u = p = ''
+if isinstance(reg_map, dict) and reg_map:
+    entry = reg_map.get(host) if host in reg_map else (next(iter(reg_map.values())) if len(reg_map) == 1 else {})
+    if isinstance(entry, dict):
+        u = str(entry.get('username') or '')
+        p = str(entry.get('password') or '')
+if not u:
+    u = str(data.get('vault_registry_username') or '')
+    p = str(data.get('vault_registry_password') or '')
+if u:
+    print(f'{u}:{p}')
+PY
+)"
+  [[ -n "$creds" ]] || die "台账中未找到匹配的仓库凭据（请检查 vault_registry_credentials），请先 ./kt vault edit 填写或改用 --dest-creds"
+  printf '%s' "$creds"
 }
 
 # 自动补全源/目标的 skopeo 传输前缀：
@@ -179,7 +198,7 @@ cmd_copy() {
     die "--all 与 --arch 不能同时指定"
   fi
   if $USE_VAULT && [[ -z "$DEST_CREDS" ]]; then
-    DEST_CREDS="$(read_vault_registry_creds)"
+    DEST_CREDS="$(read_vault_registry_creds "$DEST")"
   fi
 
   local norm_src norm_dest
@@ -249,7 +268,7 @@ cmd_sync() {
   done
 
   if $USE_VAULT && [[ -z "$DEST_CREDS" ]]; then
-    DEST_CREDS="$(read_vault_registry_creds)"
+    DEST_CREDS="$(read_vault_registry_creds "$DEST")"
   fi
 
   local -a CMD=("$SKOPEO_BIN")

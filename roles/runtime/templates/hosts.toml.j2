@@ -2,7 +2,8 @@
 # containerd 会把 <certs.d>/<仓库域名>/hosts.toml 作为该仓库的客户端配置。
 {% set _reg_host = _reg.host %}
 {% set _reg_scheme = _reg.scheme | default('https') %}
-{% set _reg_tls = _reg.tls_mode | default('verify') %}
+{% set _reg_skip = (_reg.skip_verify | default(false) | bool) or ((_reg.tls_mode | default('')) == 'skip_verify') %}
+{% set _reg_has_ca = ((_reg.ca_file | default('') | length) > 0) or ((_reg.tls_mode | default('')) == 'ca') %}
 {% set _reg_dir = (runtime_certs_dir | default('/etc/containerd/certs.d')) ~ '/' ~ _reg_host %}
 {% set _vault_map = (vault_registry_credentials | default({}, true)).get(_reg_host, {}) %}
 {% set _use_vault = _reg.use_vault | default(true) | bool %}
@@ -12,9 +13,9 @@ server = "{{ _reg_scheme }}://{{ _reg_host }}"
 
 [host."{{ _reg_scheme }}://{{ _reg_host }}"]
   capabilities = ["pull", "resolve", "push"]
-{% if _reg_scheme == 'https' and _reg_tls == 'skip_verify' %}
+{% if _reg_scheme == 'https' and _reg_skip %}
   skip_verify = true
-{% elif _reg_scheme == 'https' and _reg_tls == 'ca' %}
+{% elif _reg_scheme == 'https' and _reg_has_ca %}
   ca = "{{ _reg_dir }}/ca.crt"
 {% endif %}
 {% if (_reg.client_cert | default('') | length) > 0 and (_reg.client_key | default('') | length) > 0 %}

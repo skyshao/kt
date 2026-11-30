@@ -132,7 +132,10 @@
         {%   set _vm = (vault_registry_credentials | default({}, true)).get(r.host, {}) -%}
         {%   set _uv = r.use_vault | default(true) | bool -%}
         {%   set _u = r.username | default('', true) or (_vm.username | default('', true) if _uv else '') or (vault_registry_username | default('', true) if _uv else '') -%}
-        {%   set _ = _out.append({'host': r.host, 'scheme': r.scheme | default('https'), 'tls_mode': r.tls_mode | default('verify'), 'expect_auth': (_u | length) > 0}) -%}
+        {%   set _skip = (r.skip_verify | default(false) | bool) or ((r.tls_mode | default('')) == 'skip_verify') -%}
+        {%   set _has_ca = ((r.ca_file | default('') | length) > 0) or ((r.tls_mode | default('')) == 'ca') -%}
+        {%   set _tm = 'skip_verify' if _skip else ('ca' if _has_ca else 'verify') -%}
+        {%   set _ = _out.append({'host': r.host, 'scheme': r.scheme | default('https'), 'tls_mode': _tm, 'expect_auth': (_u | length) > 0}) -%}
         {% endfor -%}
         {{ _out | to_json }}
   register: _certs_d_probe

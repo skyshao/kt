@@ -1,4 +1,3 @@
----
 # ============================================================================
 # 加密登录台账（ansible-vault）
 #
@@ -10,16 +9,14 @@
 #   按组 / 按主机覆盖：只写需要覆盖的字段，不需要覆盖时保持注释或留 {}
 # ============================================================================
 
-
 # ----------------------------------------------------------------------------
 # [1/4] 全局默认凭据（Default Credentials，所有未单独覆盖的主机通用）
 # ----------------------------------------------------------------------------
-vault_default_user: root
-vault_default_password: "CHANGE_ME_SSH_PASSWORD"
-vault_default_become_password: ""             # root 留空；非 root 账号填 sudo 口令
+vault_default_user: ubuntu
+vault_default_password: "Admin@120"
+vault_default_become_password: "Admin@120"             # root 留空；非 root 账号填 sudo 口令
 vault_default_port: 22
 #vault_default_key_file: "/root/.ssh/id_rsa"  # 用私钥登录时取消注释并填路径
-
 
 # ----------------------------------------------------------------------------
 # [2/4] 按组覆盖凭据（Group Credentials，优先级高于全局默认）
@@ -27,7 +24,6 @@ vault_default_port: 22
 #vault_group_credentials:
 #  k8s_master: { user: ubuntu, password: "123", become_password: "123", port: 22 }
 #  k8s_worker: { user: root, password: "Zgmh@9000" }
-
 
 # ----------------------------------------------------------------------------
 # [3/4] 按主机覆盖凭据（Host Credentials，优先级最高）
@@ -37,13 +33,9 @@ vault_default_port: 22
 #  node2:   { user: root, password: "Zgmh@9000", become_password: "", port: 22 }
 #  node3:   { user: root, password: "Zgmh@9000", become_password: "", port: 22 }
 
-
 # ----------------------------------------------------------------------------
 # [4/4] 镜像仓库凭据（Registry Credentials，用于 certs.d 与 ./kt images）
 #       仅用于生成 containerd certs.d/hosts.toml 及 --use-vault-creds，不用于 SSH 登录
 # ----------------------------------------------------------------------------
-vault_registry_username: ""
-vault_registry_password: ""
-# 如需按不同仓库域名分别指定账号密码，可取消注释以下映射（优先级高于上方全局默认）：
 #vault_registry_credentials:
-#  "harbor.local:5000": { username: "admin", password: "Harbor12345" }
+#  "harbor.rise.io": { username: "admin", password: "Harbor12345" }

@@ -1,70 +1,32 @@
 ---
 # ============================================================================
-# 20-runtime.yml —— 容器运行时配置（支持 containerd 1.x/2.x 与 docker）
-#
-# 版本映射机制：
-#   containerd 按探测到的主版本号自动选择配置模板（1.x -> containerd-v1.toml.j2，
-#   2.x -> containerd-v2.toml.j2）。后续新增大版本只需加模板并在下方加一行映射。
+# 20-runtime.yml —— 容器运行时核心配置（常用必改项）
 # ============================================================================
 
-# ---- [通用开关] ----
-# auto       : 探测节点已安装的运行时，按实际类型检查/配置
-# containerd : 只针对 containerd 执行 apply
-# docker     : 只针对 docker 执行 apply
-runtime_type: auto
-runtime_expected_cgroup_driver: systemd   # 与 kubelet 保持一致
-
-# ---- [containerd 配置] ----
-runtime_min_version_containerd: "1.6"
+# ---- [1. 基础路径与公共参数] ----
+runtime_expected_cgroup_driver: systemd             # 与 kubelet 保持一致
 runtime_containerd_conf: /etc/containerd/config.toml
-runtime_containerd_root: /var/lib/containerd
-runtime_containerd_state: /run/containerd
 runtime_certs_dir: /etc/containerd/certs.d
-runtime_sandbox_image: "registry.k8s.io/pause:3.10"   # 离线环境请改为内网镜像地址
+runtime_sandbox_image: "registry.k8s.io/pause:3.10" # 离线环境改为内网仓库地址
 
-# 按主版本映射模板（路径相对于 roles/runtime/templates/，也支持绝对路径）
-runtime_containerd_templates:
-  "1": "containerd-v1.toml.j2"            # containerd 1.x（version = 2，io.containerd.grpc.v1.cri）
-  "2": "containerd-v2.toml.j2"            # containerd 2.x（version = 3，io.containerd.cri.v1.*）
-
-# apply 动作细粒度开关（改前均自动备份到 backup/runtime/）
-runtime_apply_containerd_config: false    # true=按上面版本映射全量渲染并写入 /etc/containerd/config.toml
-runtime_apply_certs_d: auto               # auto=配置了仓库列表时自动下发 certs.d；也可显式设为 true / false
-runtime_containerd_ensure_config_path: true  # 下发 certs.d 时若 config.toml 缺失或未设 config_path，自动补全
-
-# 镜像仓库信任列表（支持多仓库；用户名/密码建议放 vault.yml 的 vault_registry_* 中）
-# 每个条目支持字段：
-#   host        : 仓库地址（必填），如 harbor.local:5000
+# ---- [2. 镜像仓库信任（containerd certs.d，配好后 ./kt apply runtime 自动下发）] ----
+# 用户名与密码统一在 ./kt vault edit 的 vault_registry_credentials 中按仓库域名配置。
+# 字段说明：
+#   host        : 仓库域名或 IP:端口（必填）
 #   scheme      : https（默认）或 http
-#   tls_mode    : verify（默认校验证书）| skip_verify（忽略证书）| ca（指定 CA 证书文件）
-#   ca_file     : tls_mode=ca 时控制机本地 CA 证书路径（如 files/certs/harbor-ca.crt），将分发到节点
-#   client_cert : 可选，控制机本地客户端证书路径（双向 TLS）
-#   client_key  : 可选，控制机本地客户端私钥路径（双向 TLS）
-#   use_vault   : true（默认）=从 vault.yml 读取凭据（优先 vault_registry_credentials[host]，其次全局 vault_registry_username/password）
-#   username    : 可选，直接指定用户名（不建议明文，优先用 vault.yml）
-#   password    : 可选，直接指定密码（不建议明文，优先用 vault.yml）
+#   skip_verify : true=跳过 TLS 证书校验；false=校验证书（默认 false）
+#   ca_file     : 可选，指定控制机本地 CA 证书路径（apply 时自动分发到节点 ca.crt）
 runtime_registries: []
-# 示例：
+# 示例（按需取消注释）：
 # runtime_registries:
-#   - host: harbor.local:5000
+#   - host: harbor.rise.io
 #     scheme: https
-#     tls_mode: skip_verify
-#     use_vault: true
+#     skip_verify: true
 #   - host: registry.corp.internal
 #     scheme: https
-#     tls_mode: ca
+#     skip_verify: false
 #     ca_file: files/certs/corp-ca.crt
-#     use_vault: true
 
-# 兼容旧版单仓库简写（当 runtime_registries 为空时生效）
-runtime_registry_host: ""                 # 例：harbor.local:5000
-runtime_registry_plain_http: true         # true=HTTP 或自签 HTTPS（skip_verify）
-
-# ---- [docker 配置] ----
-runtime_docker_daemon_json: /etc/docker/daemon.json
-runtime_apply_docker_config: false        # true=安全合并更新 /etc/docker/daemon.json（保留已有无关字段）
-runtime_docker_data_root: ""              # 留空不改，如 "/data/docker"
-runtime_docker_insecure_registries: []    # 留空时若设置了 runtime_registry_host 且 plain_http=true 会自动加入
-runtime_docker_registry_mirrors: []       # 例：["https://mirror.ccs.tencentyun.com"]
-runtime_docker_log_max_size: "100m"
-runtime_docker_log_max_file: "3"
+# ---- [3. 高级写开关（默认关闭，避免误覆盖现场已有配置）] ----
+runtime_apply_containerd_config: false              # true=按模板全量重写 config.toml
+runtime_apply_docker_config: false                  # true=合并更新 /etc/docker/daemon.json

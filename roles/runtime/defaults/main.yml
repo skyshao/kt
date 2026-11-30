@@ -1,0 +1,23 @@
+---
+# ============================================================================
+# runtime 内部默认参数（通常无需在 group_vars/all/20-runtime.yml 修改）
+# ============================================================================
+runtime_type: auto
+runtime_min_version_containerd: "1.6"
+runtime_containerd_root: /var/lib/containerd
+runtime_containerd_state: /run/containerd
+runtime_containerd_templates:
+  "1": "containerd-v1.toml.j2"
+  "2": "containerd-v2.toml.j2"
+
+runtime_apply_certs_d: auto
+runtime_containerd_ensure_config_path: true
+runtime_registry_host: ""
+runtime_registry_plain_http: true
+
+runtime_docker_daemon_json: /etc/docker/daemon.json
+runtime_docker_data_root: ""
+runtime_docker_insecure_registries: []
+runtime_docker_registry_mirrors: []
+runtime_docker_log_max_size: "100m"
+runtime_docker_log_max_file: "3"

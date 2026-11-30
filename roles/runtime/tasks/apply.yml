@@ -170,7 +170,7 @@
         loop_var: _reg
         label: "{{ _reg.host }}"
 
-    - name: containerd | 分发仓库 CA 证书（tls_mode=ca）
+    - name: containerd | 分发仓库 CA 证书
       ansible.builtin.copy:
         src: "{{ _reg.ca_file }}"
         dest: "{{ runtime_certs_dir | default('/etc/containerd/certs.d') }}/{{ _reg.host }}/ca.crt"
@@ -180,8 +180,8 @@
         loop_var: _reg
         label: "{{ _reg.host }}"
       when:
-        - (_reg.tls_mode | default('verify')) == 'ca'
         - (_reg.ca_file | default('') | length) > 0
+        - not (_reg.skip_verify | default(false) | bool)
 
     - name: containerd | 分发仓库客户端证书（双向 TLS）
       ansible.builtin.copy:
