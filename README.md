@@ -47,8 +47,8 @@ vim inventory/hosts.yml     # 填写主机名与 ansible_host
 # 3) 按需落盘配置（改前自动备份到 backup/<模块>/<主机>/<run_id>/）
 ./kt apply time --dry-run --diff
 ./kt apply time
+./kt apply runtime                         # 自动下发已配置的 certs.d 仓库信任
 ./kt apply runtime -e runtime_apply_containerd_config=true
-./kt apply runtime -e runtime_apply_certs_d=true
 ./kt apply runtime -e runtime_apply_docker_config=true
 
 # 4) 镜像拷贝与批量 load（支持多架构 --all 或指定架构 --arch）

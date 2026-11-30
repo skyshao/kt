@@ -10,15 +10,18 @@
   ansible.builtin.set_fact:
     _do_containerd: "{{ (runtime_type | default('auto')) in ['auto', 'containerd'] and (probe['containerd_bin'] | default('none')) != 'none' }}"
     _do_docker: "{{ (runtime_type | default('auto')) in ['auto', 'docker'] and (probe['docker_bin'] | default('none')) != 'none' }}"
+    _want_certs_d: >-
+      {{ ((runtime_apply_certs_d | default('auto')) == 'auto' and ((_effective_registries | default([]) | length) > 0))
+         or ((runtime_apply_certs_d | default('auto')) != 'auto' and (runtime_apply_certs_d | default(false) | bool)) }}
 
 - name: 未开启任何写开关时给出明确提示
   ansible.builtin.debug:
     msg: >-
-      当前所有写开关均为 false（runtime_apply_containerd_config / runtime_apply_certs_d / runtime_apply_docker_config），
-      未执行写操作。请在 group_vars/all/20-runtime.yml 按需开启对应开关，或通过 -e 临时开启。
+      当前未触发任何写操作（runtime_apply_containerd_config=false、runtime_apply_docker_config=false，且未配置需要下发的 certs.d 仓库）。
+      请在 group_vars/all/20-runtime.yml 按需配置 runtime_registries 或开启对应开关。
   when:
     - not (runtime_apply_containerd_config | default(false) | bool)
-    - not (runtime_apply_certs_d | default(false) | bool)
+    - not (_want_certs_d | bool)
     - not (runtime_apply_docker_config | default(false) | bool)
 
 - name: 备份待修改的运行时配置文件
@@ -28,17 +31,17 @@
     _certs_base: "{{ runtime_certs_dir | default('/etc/containerd/certs.d') }}"
     _need_conf_backup: >-
       {{ (runtime_apply_containerd_config | default(false) | bool)
-         or ((runtime_apply_certs_d | default(false) | bool)
+         or ((_want_certs_d | bool)
              and (runtime_containerd_ensure_config_path | default(true) | bool)
              and ((_effective_registries | default([]) | length) > 0)) }}
     backup_files: >-
       {{ ([runtime_containerd_conf | default('/etc/containerd/config.toml')] if (_need_conf_backup | bool) else [])
          + ((_effective_registries | default([]) | map(attribute='host') | map('regex_replace', '^(.*)$', _certs_base ~ '/\1/hosts.toml') | list)
-            if ((runtime_apply_certs_d | default(false) | bool) and ((_effective_registries | default([]) | length) > 0)) else [])
+            if ((_want_certs_d | bool) and ((_effective_registries | default([]) | length) > 0)) else [])
          + ([runtime_docker_daemon_json | default('/etc/docker/daemon.json')] if (runtime_apply_docker_config | default(false) | bool) else []) }}
   when:
     - (_need_conf_backup | bool)
-      or ((runtime_apply_certs_d | default(false) | bool) and ((_effective_registries | default([]) | length) > 0))
+      or ((_want_certs_d | bool) and ((_effective_registries | default([]) | length) > 0))
       or (runtime_apply_docker_config | default(false) | bool)
 
 # ---------------------------------------------------------------- 1. containerd 按版本映射写 config.toml
@@ -78,7 +81,7 @@
 # ---------------------------------------------------------------- 2. containerd certs.d 仓库信任
 - name: containerd | 预置 certs.d 仓库信任
   when:
-    - runtime_apply_certs_d | default(false) | bool
+    - _want_certs_d | bool
     - (_effective_registries | default([]) | length) > 0
   block:
     - name: containerd | 确保 config.toml 存在（缺失时按主版本模板初始化）
@@ -221,7 +224,7 @@
   ansible.builtin.debug:
     msg: "runtime_apply_certs_d=true 但 runtime_registries 与 runtime_registry_host 均为空，跳过。请在 group_vars/all/20-runtime.yml 填写。"
   when:
-    - runtime_apply_certs_d | default(false) | bool
+    - _want_certs_d | bool
     - (_effective_registries | default([]) | length) == 0
 
 # ---------------------------------------------------------------- 3. docker daemon.json 安全合并

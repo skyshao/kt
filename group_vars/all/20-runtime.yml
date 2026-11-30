@@ -29,8 +29,8 @@ runtime_containerd_templates:
 
 # apply 动作细粒度开关（改前均自动备份到 backup/runtime/）
 runtime_apply_containerd_config: false    # true=按上面版本映射全量渲染并写入 /etc/containerd/config.toml
-runtime_apply_certs_d: false              # true=预置 certs.d/<registry>/hosts.toml 及证书（1.6+ 与 2.x 通用）
-runtime_containerd_ensure_config_path: true  # apply_certs_d=true 时若 config.toml 缺失或未设 config_path，自动补全
+runtime_apply_certs_d: auto               # auto=配置了仓库列表时自动下发 certs.d；也可显式设为 true / false
+runtime_containerd_ensure_config_path: true  # 下发 certs.d 时若 config.toml 缺失或未设 config_path，自动补全
 
 # 镜像仓库信任列表（支持多仓库；用户名/密码建议放 vault.yml 的 vault_registry_* 中）
 # 每个条目支持字段：
