@@ -1,31 +1,52 @@
 ---
 # ============================================================================
-# 落地时区与时间同步配置。改之前把所有可能被覆盖的文件先备份。
+# 落地时区与时间同步配置：严格按 chrony / ntpd / timesyncd 分流，改前一律备份。
 # ============================================================================
+- name: 确定目标时间同步实现与配置文件
+  ansible.builtin.set_fact:
+    _time_family: "{{ probe['ntp_family'] if (time_sync_impl | default('auto')) == 'auto' else time_sync_impl }}"
+    _time_service: "{{ probe['ntp_service'] | default('none') }}"
+    _time_conf: "{{ probe['ntp_conf'] | default('') }}"
+
 - name: 确认节点上有可用的时间同步实现
   ansible.builtin.assert:
     that:
-      - (probe['ntp_impl'] | default('none')) != 'none' or (time_sync_impl | default('auto')) == 'chrony'
+      - _time_family in ['chrony', 'ntpd', 'timesyncd']
     fail_msg: >-
-      {{ inventory_hostname }} 上没有 chrony / ntpd / systemd-timesyncd。
-      依赖包按约定只检查不安装：请先由安装方装好 chrony，再执行 ./kt apply time
+      {{ inventory_hostname }} 未识别到可用的时间同步实现（当前：{{ _time_family }}）。
+      请先安装 chrony / ntpd，或在 group_vars/all/10-time.yml 检查 time_sync_impl。
     quiet: true
+
+- name: 校验 local 模式下服务端不能为 systemd-timesyncd
+  ansible.builtin.assert:
+    that:
+      - not (_time_family == 'timesyncd' and (time_ntp_mode | default('external')) == 'local'
+             and (inventory_hostname == time_ntp_server_host or inventory_hostname in (groups['ntp_server'] | default([]))))
+    fail_msg: >-
+      {{ inventory_hostname }} 被选为 local 模式的内网时间源，但 systemd-timesyncd 仅支持客户端模式。
+      请在该节点安装 chrony 或 ntpd，或将 time_ntp_mode 改为 external。
+    quiet: true
+
+- name: 计算待写入的配置文件路径
+  ansible.builtin.set_fact:
+    _target_ntp_conf: >-
+      {{ _time_conf if (_time_conf | length > 0 and _time_family == (probe['ntp_family'] | default('')))
+         else ('/etc/chrony.conf' if _time_family == 'chrony'
+               else ('/etc/ntp.conf' if _time_family == 'ntpd'
+                     else '/etc/systemd/timesyncd.conf')) }}
 
 - name: 备份时间相关配置文件
   ansible.builtin.include_tasks: "{{ playbook_dir }}/lib/tasks/backup.yml"
   vars:
     backup_service: time
     backup_files:
-      - "{{ time_chrony_conf }}"
-      - /etc/systemd/timesyncd.conf
+      - "{{ _target_ntp_conf }}"
       - /etc/localtime
 
+# ---------------------------------------------------------------- 1. 时区
 - name: 设置时区
-  # 用 timedatectl 而不是 community.general.timezone：
-  # 时区是最早要落盘的一步，用一条命令就够，不必为它引入额外模块依赖；
-  # 幂等靠 check 阶段采集到的 probe['timezone'] 判断。
   block:
-    - name: 时区 | 确认 timedatectl 可用
+    - name: 时区 | 读取当前时区
       ansible.builtin.command: timedatectl show -p Timezone --value
       register: _tz_now
       changed_when: false
@@ -36,8 +57,8 @@
       ansible.builtin.assert:
         that: (_tz_now.rc | default(1)) == 0
         fail_msg: >-
-          {{ inventory_hostname }} 上 timedatectl 不可用（非 systemd 系统？）。
-          手工执行：ln -sf /usr/share/zoneinfo/{{ timezone }} /etc/localtime
+          {{ inventory_hostname }} 上 timedatectl 不可用，请手工执行：
+          ln -sf /usr/share/zoneinfo/{{ timezone }} /etc/localtime
         quiet: true
 
     - name: 时区 | 设置为 {{ timezone }}
@@ -45,51 +66,68 @@
       when: (_tz_now.stdout | default('') | trim) != timezone
       changed_when: true
 
-# ---------------------------------------------------------------- chrony
+# ---------------------------------------------------------------- 2. chrony
 - name: 配置 chrony
-  when: (probe['ntp_impl'] | default('')) in ['chronyd', 'ntpd'] or (time_sync_impl | default('auto')) == 'chrony'
+  when: _time_family == 'chrony'
   block:
-    - name: 写入 chrony 配置
+    - name: chrony | 写入 {{ _target_ntp_conf }}
       ansible.builtin.template:
         src: chrony.conf.j2
-        dest: "{{ time_chrony_conf }}"
+        dest: "{{ _target_ntp_conf }}"
         mode: '0644'
         backup: true
       notify: 重启时间同步服务
 
-    - name: 立即执行一次大步长校时（离线环境上电后常见大幅偏差）
+    - name: chrony | 立即刷入 handler 以便执行校时
+      ansible.builtin.meta: flush_handlers
+
+    - name: chrony | 执行一次大步长校时
       ansible.builtin.command: chronyc makestep
       register: _makestep
       changed_when: false
       failed_when: false
       when: not ansible_check_mode
 
-    - name: 校时结果
+    - name: chrony | 输出校时结果
       ansible.builtin.debug:
         msg: "{{ _makestep.stdout | default('演练模式，未执行') }}"
       when: _makestep is defined
 
-# ---------------------------------------------------------------- systemd-timesyncd
-- name: 配置 systemd-timesyncd（发行版自带轻量客户端）
-  when: (probe['ntp_impl'] | default('')) == 'systemd-timesyncd'
+# ---------------------------------------------------------------- 3. ntpd
+- name: 配置 ntpd
+  when: _time_family == 'ntpd'
   block:
-    - name: 写入 timesyncd 上游
-      ansible.builtin.copy:
-        content: |
-          # 由 kt 生成（run_id={{ prep_run_id }}）
-          [Time]
-          NTP={{ (([time_ntp_server_ip] if time_ntp_mode == 'local' else time_ntp_upstreams) | join(' ')) }}
+    - name: ntpd | 计算 allow_cidr 的子网掩码（供 restrict 使用）
+      ansible.builtin.set_fact:
+        _ntp_allow_net: "{{ time_ntp_allow_cidr.split('/')[0] }}"
+        _ntp_allow_prefix: "{{ (time_ntp_allow_cidr.split('/')[1] | default('24')) | int }}"
+
+    - name: ntpd | 写入 {{ _target_ntp_conf }}
+      ansible.builtin.template:
+        src: ntp.conf.j2
+        dest: "{{ _target_ntp_conf }}"
+        mode: '0644'
+        backup: true
+      notify: 重启时间同步服务
+
+# ---------------------------------------------------------------- 4. systemd-timesyncd
+- name: 配置 systemd-timesyncd
+  when: _time_family == 'timesyncd'
+  block:
+    - name: timesyncd | 写入 /etc/systemd/timesyncd.conf
+      ansible.builtin.template:
+        src: timesyncd.conf.j2
         dest: /etc/systemd/timesyncd.conf
         mode: '0644'
         backup: true
       notify: 重启时间同步服务
 
-    - name: 打开 NTP 开关
+    - name: timesyncd | 打开 NTP 开关
       ansible.builtin.command: timedatectl set-ntp true
       changed_when: false
       when: not ansible_check_mode
 
-# ---------------------------------------------------------------- 复核
+# ---------------------------------------------------------------- 5. 复核
 - name: 复核同步状态
   ansible.builtin.command: timedatectl show -p NTPSynchronized -p Timezone --value
   register: _t_verify

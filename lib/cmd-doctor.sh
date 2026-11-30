@@ -49,11 +49,11 @@ if [[ -f "${KT_ROOT}/group_vars/all.yml" ]]; then
   wt "存在旧布局 group_vars/all.yml —— 会被 group_vars/all/ 目录覆盖，不生效"
   note "新版首次执行会自动改名为 all.yml.bak，或手工 mv"
 fi
-if [[ -f "${KT_GROUPVARS}/vars.yml" ]]; then
-  ok "参数文件：group_vars/all/vars.yml"
+if [[ -f "${KT_GROUPVARS}/00-connection.yml" ]]; then
+  ok "连接参数：group_vars/all/00-connection.yml"
 else
-  ng "缺 group_vars/all/vars.yml —— 所有机器都会报 'vault_default_password' is undefined"
-  note "执行 ./kt init，或从旧布局升级（git fetch && git reset --hard origin/main 会自动迁移）"
+  ng "缺 group_vars/all/00-connection.yml —— 所有机器都会报 'vault_default_password' is undefined"
+  note "请检查 group_vars/all/ 目录完整性"
 fi
 
 # ---------------------------------------------------------------- 1. 基础工具
@@ -78,6 +78,16 @@ else
   wt "未找到 sshpass —— 台账里配了口令登录时会直接失败（报 you must install the sshpass program）"
   note "sudo apt-get install -y sshpass   /   sudo dnf install -y sshpass"
   note "只配私钥且 vault_default_password 留空才不需要它（填了口令就会调 sshpass）"
+fi
+
+if [[ -x "${KT_ROOT}/bin/skopeo" ]]; then
+  ok "skopeo $("${KT_ROOT}/bin/skopeo" --version 2>&1 | awk '{print $3}')（随包内置 bin/skopeo）"
+elif command -v skopeo >/dev/null 2>&1; then
+  ok "skopeo $(skopeo --version 2>&1 | awk '{print $3}')（系统 PATH，镜像拷贝与多架构处理用）"
+else
+  wt "未找到 skopeo —— ./kt images copy/sync/原生命令需要它（纯本地 tar 远程 load 可不用）"
+  note "可安装系统包：sudo apt-get install -y skopeo / sudo dnf install -y skopeo"
+  note "或直接放入静态二进制到 ${KT_ROOT}/bin/skopeo（无需单独安装）"
 fi
 
 if command -v ansible-playbook >/dev/null 2>&1; then
@@ -237,12 +247,13 @@ if [[ -f "${KT_ROOT}/group_vars/all_vault.yml" ]]; then
   wt "发现旧路径 group_vars/all_vault.yml —— all_vault 不是组名，Ansible 从不加载它"
   note "下次执行任意命令会自动迁移到 group_vars/all/vault.yml"
 fi
-if [[ -f "${KT_GROUPVARS}/vars.yml" ]]; then
-  ok "参数文件：group_vars/all/vars.yml"
-else
-  ng "缺少 group_vars/all/vars.yml —— 全部策略参数都会缺失"
-  note "修：git reset --hard origin/main"
-fi
+for _cfg in 00-connection.yml 10-time.yml 20-runtime.yml 30-ports.yml 40-images.yml; do
+  if [[ -f "${KT_GROUPVARS}/${_cfg}" ]]; then
+    ok "配置文件：group_vars/all/${_cfg}"
+  else
+    ng "缺少 group_vars/all/${_cfg}"
+  fi
+done
 
 # ---------------------------------------------------------------- 结论
 printf '\n'

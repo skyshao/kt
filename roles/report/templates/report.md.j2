@@ -6,8 +6,9 @@
 {% for h in _hosts %}{% for it in hostvars[h].prep_findings | default([]) %}{% set _ = ns.stats[it.module].update({it.level: ns.stats[it.module][it.level] + 1}) %}{% if it.level == 'fail' %}{% set ns.fail = ns.fail + 1 %}{% elif it.level == 'warn' %}{% set ns.warn = ns.warn + 1 %}{% elif it.level == 'ok' %}{% set ns.ok = ns.ok + 1 %}{% else %}{% set ns.info = ns.info + 1 %}{% endif %}{% endfor %}{% endfor %}
 {# 模块中文名 #}
 {% set mod_titles = {
-  'connectivity': '节点连通与登录台账', 'hosts': '主机名与节点解析', 'time': '时区与时间同步',
-  'runtime': '容器运行时', 'ports': '端口占用与冲突', 'netcheck': '节点间端口连通性'} %}
+  'time': '时区与时间同步',
+  'runtime': '容器运行时',
+  'ports': '端口占用与冲突'} %}
 # {{ report_title | default('K8s 安装前置检查报告') }}
 
 | 项目 | 值 |
@@ -63,13 +64,15 @@ _无。_
 
 ## 五、节点概览
 
-| 主机 | IP | 操作系统 | CPU/内存 | 架构 | 台账来源 | 阻塞 | 告警 |
-| --- | --- | --- | ---: | --- | --- | ---: | ---: |
+| 主机 | IP | NTP 实现 | containerd | docker | 端口冲突 | 阻塞 | 告警 |
+| --- | --- | --- | --- | --- | --- | ---: | ---: |
 {% for h in _hosts %}
-{%   set hi = hostvars[h].prep_hostinfo | default({}) %}
+{%   set ti = hostvars[h].prep_timeinfo | default({}) %}
+{%   set ri = hostvars[h].prep_runtimeinfo | default({}) %}
+{%   set pi = hostvars[h].prep_portsinfo | default({}) %}
 {%   set fs = (hostvars[h].prep_findings | default([])) | selectattr('level', 'equalto', 'fail') | list | length %}
 {%   set ws = (hostvars[h].prep_findings | default([])) | selectattr('level', 'equalto', 'warn') | list | length %}
-| {{ h }} | {{ hi.ip | default(hostvars[h].ansible_host | default('')) }} | {{ hi.os | default('—') }} | {{ hi.cpu | default('?') }}C/{{ hi.mem_mb | default('?') }}M | {{ hi.arch | default('—') }} | {{ hi.cred_source | default('—') }} | {{ fs or '—' }} | {{ ws or '—' }} |
+| {{ h }} | {{ hostvars[h].ansible_host | default('') }} | {{ ti.family | default('—') }} | {{ ri.containerd | default('—') }} | {{ ri.docker | default('—') }} | {{ pi.conflict | default('无') or '无' }} | {{ fs or '—' }} | {{ ws or '—' }} |
 {% endfor %}
 
 ## 六、分模块明细

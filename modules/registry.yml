@@ -1,9 +1,6 @@
 ---
 # ============================================================================
-# 模块注册表 —— 新增能力两步：
-#   1) 在 roles/<name>/ 下实现 tasks/check.yml（只读）与可选 tasks/apply.yml（落盘）
-#   2) 本文件末尾追加一条记录
-# ./kt list / check / apply 全部读这里，不用改脚本。
+# 模块注册表 —— ./kt list / check / apply 统一读取此文件。
 #
 # 字段：name 模块名（= tag = role）  title 名称  summary 说明（list --long）
 #       check 只读检查  apply 可落盘  default 属于 check 默认集合  risk low/medium/high
@@ -11,56 +8,29 @@
 version: 1
 
 modules:
-  - name: connectivity
-    title: 节点连通与登录台账
-    summary: 校验加密台账的凭据覆盖率与可用性，采集 OS/CPU/内存/虚拟化类型/SSH 策略
+  - name: time
+    title: 时区与时间同步
+    summary: 校验时区、NTP 服务（chrony / ntpd / systemd-timesyncd）同步状态与偏移；支持按实现下发配置
     check: true
-    apply: false
+    apply: true
     default: true
     needs: []
     risk: low
 
-  - name: hosts
-    title: 主机名与节点解析
-    summary: 校验主机名符合 RFC1123、/etc/hosts 覆盖全节点且解析到预期 IP（KubeKey 按 hostname 组集群）
-    check: true
-    apply: true
-    default: true
-    needs: [connectivity]
-    risk: low
-
-  - name: time
-    title: 时区与时间同步
-    summary: 校验时区、NTP 服务与同步状态、时钟偏移；可下发 chrony 配置
-    check: true
-    apply: true
-    default: true
-    needs: [connectivity]
-    risk: low
-
   - name: runtime
     title: 容器运行时
-    summary: 检查 containerd / docker / crio 的版本、服务状态、cgroup 驱动、仓库信任与 sandbox 镜像（区分 containerd 1.x / 2.x）
+    summary: 检查并按版本配置 containerd（1.x / 2.x 独立模板 + certs.d）与 docker（daemon.json 合并更新）
     check: true
     apply: true
     default: true
-    needs: [connectivity]
+    needs: []
     risk: medium
 
   - name: ports
     title: 端口占用与冲突
-    summary: 检查 K8s 控制面/etcd/kubelet/NodePort/CNI 端口占用、防火墙放行、ip_local_port_range 与 NodePort 冲突
+    summary: 检查 K8s TCP/UDP 端口占用（带白名单与进程名）、NodePort 与本地端口范围冲突、防火墙状态
     check: true
     apply: false
     default: true
-    needs: [connectivity]
-    risk: low
-
-  - name: netcheck
-    title: 节点间端口连通性
-    summary: 按端口需求表逐条验证节点到节点的 TCP/UDP 可达性；区分「端口未启动（正常）」与「被 DROP/路由不通（真问题）」
-    check: true
-    apply: false
-    default: true
-    needs: [connectivity]
+    needs: []
     risk: low

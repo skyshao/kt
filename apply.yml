@@ -2,44 +2,28 @@
 # ============================================================================
 # kt 落地编排：只放会改机器的动作，由 ./kt apply <模块> 调用。
 #
-#   ./kt apply time          -> --tags apply-time
-#   ./kt apply hosts,time    -> --tags apply-hosts,apply-time
+#   ./kt apply time            -> --tags apply-time
+#   ./kt apply time,runtime    -> --tags apply-time,apply-runtime
 #
-# 和 site.yml 分开：apply 里每个 play 先跑一遍只读采集（check.yml）拿现状，
-# 再动态 include apply.yml（动态引入只在任务真执行时才加载，--tags 才能真正收窄）。
+# 每个 play 先跑一遍只读采集（check.yml）拿现状，再动态 include apply.yml。
 # 落盘前一律调用 lib/tasks/backup.yml 备份原文件。
 # ============================================================================
 
-# 与 site.yml 同样先做一次参数装载检查（本地动作，不建连）。
 - name: "预检 | 参数装载"
   hosts: all
   gather_facts: false
   tags: [always]
   tasks:
-    - name: "预检 | group_vars/all/vars.yml 是否已加载"
+    - name: "预检 | group_vars/all/00-connection.yml 是否已加载"
       ansible.builtin.assert:
         that:
           - prep_cred is defined
           - prep_default_user is defined
           - ansible_user is defined
         fail_msg: >-
-          group_vars/all/vars.yml 没有被加载，Ansible 拿不到登录账号与提权口令。
-          修法：git fetch origin && git reset --hard origin/main
-          排查：./kt doctor
+          group_vars/all/00-connection.yml 没有被加载，Ansible 拿不到登录账号与提权口令。
+          请确认工作区布局完整，或执行 ./kt doctor 排查。
         quiet: true
-
-- name: "配置 | 主机名与节点解析"
-  hosts: all
-  gather_facts: false
-  tags: [apply-hosts]
-  tasks:
-    - import_role:
-        name: hosts
-        tasks_from: check
-    - name: 落地
-      ansible.builtin.include_role:
-        name: hosts
-        tasks_from: apply
 
 - name: "配置 | 时区与时间同步"
   hosts: all

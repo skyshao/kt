@@ -1,0 +1,53 @@
+---
+# ============================================================================
+# 00-connection.yml —— 内部连接层与运行公共参数（固定文件，现场一般无需修改）
+#
+# 配置分层说明（Ansible 会按文件名顺序自动加载 group_vars/all/*.yml）：
+#   00-connection.yml   本文件：台账凭据映射、SSH 连接策略、公共路径
+#   10-time.yml         时区与时间同步（chrony / ntpd / systemd-timesyncd）
+#   20-runtime.yml      容器运行时（containerd 1.x/2.x 与 docker）
+#   30-ports.yml        端口占用、NodePort 冲突与防火墙
+#   vault.yml           加密登录台账（./kt vault edit 修改，不入库）
+# ============================================================================
+
+# ---------------------------------------------------------------- 1. 登录台账映射
+# 不打通节点间 SSH 互信：控制机用台账凭据直连每台节点，目标机 sshd 不动。
+# 优先级：主机覆盖 > 组覆盖 > 默认账号。
+prep_group_cred: >-
+  {{ (vault_group_credentials | default({}, true) | dict2items
+      | selectattr('key', 'in', group_names)
+      | map(attribute='value') | list | first) | default({}, true) }}
+
+prep_host_cred: "{{ (vault_credentials | default({}, true)).get(inventory_hostname) | default({}, true) }}"
+
+prep_cred: "{{ prep_group_cred | combine(prep_host_cred, recursive=True) }}"
+
+prep_default_user: "{{ vault_default_user | default('root', true) | default('root') }}"
+prep_default_password: "{{ vault_default_password | default('', true) }}"
+prep_default_become_password: "{{ vault_default_become_password | default('', true) }}"
+prep_default_port: "{{ vault_default_port | default(22, true) | default(22) }}"
+prep_default_key_file: "{{ vault_default_key_file | default('', true) }}"
+
+prep_key_file: "{{ prep_cred.key_file | default(prep_default_key_file, true) | default('', true) }}"
+
+ansible_user: "{{ prep_cred.user | default(prep_default_user, true) | default(prep_default_user) }}"
+ansible_password: "{{ prep_cred.password | default(prep_default_password, true) | default('', true) }}"
+ansible_become_password: "{{ prep_cred.become_password | default(prep_default_become_password, true) | default('', true) }}"
+ansible_port: "{{ prep_cred.port | default(prep_default_port, true) | default(prep_default_port) }}"
+ansible_become: "{{ (prep_cred.user | default(prep_default_user, true) | default(prep_default_user)) != 'root' }}"
+ansible_become_method: sudo
+ansible_become_user: root
+
+ansible_connection: ssh
+ansible_ssh_common_args: >-
+  -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR
+  -o PreferredAuthentications=publickey,password -o ConnectTimeout=10
+  {{ ('-o IdentityFile=' ~ prep_key_file) if prep_key_file else '' }}
+
+# ---------------------------------------------------------------- 2. 公共运行参数
+prep_mode: check                 # check=只读；apply=落盘改配置（由 ./kt 传入）
+prep_run_id: manual              # 每次执行生成，贯穿日志/报告/backup
+prep_strict: false               # true=出现 fail 级结论即整体失败（--strict）
+prep_backup_root: "{{ playbook_dir }}/backup"
+prep_report_dir: "{{ playbook_dir }}/reports"
+report_title: "K8s 安装前置检查报告"

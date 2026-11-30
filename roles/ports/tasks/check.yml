@@ -1,26 +1,35 @@
 ---
 # ============================================================================
-# 端口占用与冲突检查。
-# 关注三件事：
-#   1) K8s 要用的端口现在是否已被别的进程占用（装到一半才发现最难受）
-#   2) NodePort 范围是否与内核本地端口范围重叠（会导致偶发连接失败，极难排查）
-#   3) 防火墙是否放行了这些端口（开着防火墙但没放行，装完集群就是不通）
-# 参考 K8s 官方端口清单与 KubeKey 前置要求，清单在 group_vars/all.yml 的 ports_required。
+# 端口占用与冲突检查（TCP/UDP 分离比对、支持白名单、NodePort 冲突与防火墙）。
+# 配置见 group_vars/all/30-ports.yml。
 # ============================================================================
-- name: 计算本机按角色应关注的端口
+- name: 计算本机按角色应关注的端口列表
   ansible.builtin.set_fact:
-    _my_ports: >-
-      {{ (ports_required | default([]) | selectattr('scope', 'equalto', 'all') | map(attribute='port') | map('string') | list)
-         + ((ports_required | default([]) | selectattr('scope', 'equalto', 'master') | map(attribute='port') | map('string') | list)
-            if inventory_hostname in (groups['k8s_master'] | default([])) else [])
-         + (ports_extra | default([]) | map(attribute='port') | map('string') | list) }}
+    _all_entries: >-
+      {{ ((ports_required | default([])) + (ports_extra | default([])))
+         | selectattr('scope', 'in', _my_scopes) | list }}
+  vars:
+    _my_scopes: >-
+      {{ ['all']
+         + (['master'] if inventory_hostname in (groups['k8s_master'] | default([])) else [])
+         + (['worker'] if inventory_hostname in (groups['k8s_worker'] | default([])) else []) }}
+
+- name: 拆分 TCP / UDP 端口列表
+  ansible.builtin.set_fact:
+    _my_tcp_ports: >-
+      {{ _all_entries | rejectattr('proto', 'defined') | map(attribute='port') | map('string') | list
+         + (_all_entries | selectattr('proto', 'defined') | selectattr('proto', 'equalto', 'tcp') | map(attribute='port') | map('string') | list) }}
+    _my_udp_ports: >-
+      {{ _all_entries | selectattr('proto', 'defined') | selectattr('proto', 'equalto', 'udp') | map(attribute='port') | map('string') | list }}
 
 - name: 采集端口与防火墙现状
   ansible.builtin.include_tasks: "{{ playbook_dir }}/lib/tasks/probe.yml"
   vars:
     probe_script: ports_probe.sh
     probe_env:
-      KT_PORTS: "{{ _my_ports | unique | join(' ') }}"
+      KT_PORTS_TCP: "{{ _my_tcp_ports | unique | join(' ') }}"
+      KT_PORTS_UDP: "{{ _my_udp_ports | unique | join(' ') }}"
+      KT_PORTS_ALLOW: "{{ (ports_allow_listening | default([])) | map('string') | join(' ') }}"
 
 - name: 初始化结论列表
   ansible.builtin.set_fact:
@@ -32,9 +41,9 @@
       {{ _cf + [{
            'level': 'warn' if (probe['conflict_ports'] | default('') | length) > 0 else 'ok',
            'item': '端口占用',
-           'detail': (('全部空闲（本机关注 ' ~ (_my_ports | unique | length) ~ ' 项）')
+           'detail': (('全部空闲（关注 TCP ' ~ (_my_tcp_ports | unique | length) ~ ' 项 / UDP ' ~ (_my_udp_ports | unique | length) ~ ' 项）')
                       if (probe['conflict_ports'] | default('') | length) == 0
-                      else ('已被占用：' ~ (probe['conflict_ports'] | default('')) ~ '  ← 全新节点应释放；存量节点请确认是否已在其它集群中'))
+                      else ('已被占用：' ~ (probe['conflict_ports'] | default('')) ~ '  ← 全新节点应释放；如需放行可加入 ports_allow_listening'))
          }] }}
 
 - name: "判定 | NodePort 范围与本地端口范围是否重叠"
@@ -45,13 +54,10 @@
            'item': 'NodePort 冲突',
            'detail': '本地端口范围 ' ~ (probe['ip_local_port_range'] | default('?'))
                      ~ '，NodePort ' ~ (ports_nodeport_range | default([30000, 32767]) | join('-'))
-                     ~ ('  ← 两者重叠，节点上 NodePort 会与随机源端口抢用，表现为偶发连接失败'
+                     ~ ('  ← 两者重叠，会导致 NodePort 偶发连接失败'
                         if (_overlap | bool) else '  ← 无重叠')
          }] }}
   vars:
-    # 这几个中间变量一定要在使用处再 | int：ansible-core < 2.19 非 native jinja2 下，
-    # `vars:` 里 `{{ ... | int }}` 的标量结果会变回字符串，直接比较就成了字典序比较
-    # （"32768" <= "30000" 为假），端口区间重叠就永远判不出来。
     _rs: "{{ (probe['ip_local_port_range'] | default('32768-60999')).split('-')[0] | int }}"
     _re: "{{ (probe['ip_local_port_range'] | default('32768-60999')).split('-')[-1] | int }}"
     _ns: "{{ (ports_nodeport_range | default([30000, 32767]))[0] | int }}"
@@ -66,20 +72,10 @@
            'item': '防火墙',
            'detail': (probe['firewall'] | default('inactive'))
                      ~ (('，已放行端口 [' ~ (probe['fw_ports'] | default('无')) ~ ']，服务 [' ~ (probe['fw_services'] | default('无')) ~ ']'
-                         ~ '  ← 需确认 K8s 所需端口已放行：' ~ (_my_ports | unique | join(', ')))
+                         ~ '  ← 需确认 K8s 端口已放行')
                         if (probe['firewall'] | default('inactive')) in ['firewalld', 'ufw'] else '')
          }] }}
-
-- name: "判定 | 端口清单明细（供交接核对）"
-  ansible.builtin.set_fact:
-    _cf: >-
-      {{ _cf + [{
-           'level': 'info',
-           'item': '端口清单',
-           'detail': (ports_required | default([]) | selectattr('scope', 'equalto', 'all') | map(attribute='comp') | list | join('、'))
-                     ~ (('；控制面专用：' ~ (ports_required | default([]) | selectattr('scope', 'equalto', 'master') | map(attribute='comp') | list | join('、')))
-                        if inventory_hostname in (groups['k8s_master'] | default([])) else '')
-         }] }}
+  when: ports_check_firewall | default(true) | bool
 
 - name: 记录 ports 结论
   ansible.builtin.include_tasks: "{{ playbook_dir }}/lib/tasks/finding.yml"

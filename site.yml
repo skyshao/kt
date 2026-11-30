@@ -1,48 +1,28 @@
 ---
 # ============================================================================
-# kt 主编排：一个模块一个 play，play 的 tag 即模块名。
+# kt 检查编排：一个模块一个 play，play 的 tag 即模块名。
 #
 #   ./kt check              -> 全部 default 模块 + report
-#   ./kt check time,ports   -> 只跑两个模块 + report
+#   ./kt check time,ports   -> 只跑指定模块 + report
 #
-# 本文件只做检查：play 走 roles/<模块>/tasks/main.yml -> check.yml。
-# 落盘动作在根目录 apply.yml（tags: apply-<模块>），两者不共用执行路径。
+# 本文件只做只读检查；落盘配置在 apply.yml（tags: apply-<模块>）。
 # ============================================================================
 
-# 第一个 play 只做参数装载检查，不建连。
-# group_vars/all/vars.yml 没被加载时，Ansible 会在每台机器上各报一遍
-# "The field 'password' has an invalid value ..."，看不出根因；assert 是本地动作。
 - name: "预检 | 参数装载"
   hosts: all
   gather_facts: false
   tags: [always]
   tasks:
-    - name: "预检 | group_vars/all/vars.yml 是否已加载"
+    - name: "预检 | group_vars/all/00-connection.yml 是否已加载"
       ansible.builtin.assert:
         that:
           - prep_cred is defined
           - prep_default_user is defined
           - ansible_user is defined
         fail_msg: >-
-          group_vars/all/vars.yml 没有被加载，Ansible 拿不到登录账号与提权口令。
-          多半是工作区停在旧布局（group_vars/all.yml），或从未执行过 ./kt init。
-          修法：git fetch origin && git reset --hard origin/main
-          排查：./kt doctor
+          group_vars/all/00-connection.yml 没有被加载，Ansible 拿不到登录账号与提权口令。
+          请确认工作区布局完整，或执行 ./kt doctor 排查。
         quiet: true
-
-- name: "模块 | 节点连通与登录台账"
-  hosts: all
-  gather_facts: false
-  tags: [connectivity]
-  roles:
-    - connectivity
-
-- name: "模块 | 主机名与节点解析"
-  hosts: all
-  gather_facts: false
-  tags: [hosts]
-  roles:
-    - hosts
 
 - name: "模块 | 时区与时间同步"
   hosts: all
@@ -64,14 +44,5 @@
   tags: [ports]
   roles:
     - ports
-
-# 节点之间是否真的通：端口表里的端口大多还没启动，所以判的是「路径」而不是「服务」。
-# 每台节点本地发起探测，不建立节点间 SSH 互信。
-- name: "模块 | 节点间端口连通性"
-  hosts: all
-  gather_facts: false
-  tags: [netcheck]
-  roles:
-    - netcheck
 
 - import_playbook: play-report.yml

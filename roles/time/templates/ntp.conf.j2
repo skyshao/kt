@@ -1,0 +1,43 @@
+# {{ ansible_managed | default('由 kt 生成，请勿手工编辑') }}
+# 生成于 run_id={{ prep_run_id }}   实现=ntpd   模式={{ time_ntp_mode }}
+{% set _is_server = (inventory_hostname in (groups['ntp_server'] | default([])))
+                    or (inventory_hostname == time_ntp_server_host) %}
+{% set _cidr_parts = (time_ntp_allow_cidr | default('10.0.0.0/8')).split('/') %}
+{% set _net = _cidr_parts[0] %}
+{% set _pfx = (_cidr_parts[1] | default('24')) | int %}
+{% set _octs = [] %}
+{% for i in range(4) %}
+{%   set _bits = [_pfx - i * 8, 0] | max %}
+{%   set _bits = [_bits, 8] | min %}
+{%   set _ = _octs.append((256 - (2 ** (8 - _bits))) if _bits > 0 else 0) %}
+{% endfor %}
+{% set _mask = _octs | join('.') %}
+
+driftfile /var/lib/ntp/ntp.drift
+
+restrict default kod nomodify notrap nopeer noquery
+restrict -6 default kod nomodify notrap nopeer noquery
+restrict 127.0.0.1
+restrict -6 ::1
+
+{% if time_ntp_mode == 'local' and _is_server %}
+# 本机是内网时间源：向上游取时，同时允许内网客户端同步
+{% for s in time_ntp_upstreams %}
+server {{ s }} iburst
+{% endfor %}
+# 离线兜底：上游全部不可达时使用本地时钟授时
+server 127.127.1.0
+fudge 127.127.1.0 stratum 10
+restrict {{ _net }} mask {{ _mask }} nomodify notrap
+{% elif time_ntp_mode == 'local' %}
+# 内网时间客户端：仅同步内网时间源
+server {{ time_ntp_server_ip }} iburst
+{% else %}
+# external 模式：直接指向上游
+{% for s in time_ntp_upstreams %}
+server {{ s }} iburst
+{% endfor %}
+{% if time_ntp_fallback_public | default(false) | bool %}
+pool ntp.aliyun.com iburst
+{% endif %}
+{% endif %}

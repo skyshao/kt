@@ -1,7 +1,6 @@
 ---
 # ============================================================================
-# 容器运行时检查（对应 KubeKey 的 preflight 项）。
-# 只报告，不安装、不重启。可选的 cfg 预置（certs.d）在 apply 里做。
+# 容器运行时检查：containerd（区分 1.x / 2.x）与 docker。
 # ============================================================================
 - name: 采集容器运行时现状
   ansible.builtin.include_tasks: "{{ playbook_dir }}/lib/tasks/probe.yml"
@@ -9,6 +8,8 @@
     probe_script: runtime_probe.sh
     probe_env:
       KT_CERTS_DIR: "{{ runtime_certs_dir | default('/etc/containerd/certs.d') }}"
+      KT_CONTAINERD_CONF: "{{ runtime_containerd_conf | default('/etc/containerd/config.toml') }}"
+      KT_DOCKER_DAEMON_JSON: "{{ runtime_docker_daemon_json | default('/etc/docker/daemon.json') }}"
 
 - name: 初始化结论列表
   ansible.builtin.set_fact:
@@ -21,106 +22,103 @@
            'level': 'info',
            'item': 'cgroup 版本',
            'detail': (probe['cgroup_version'] | default('unknown'))
-                     ~ ('  ← cgroup v2 下必须用 systemd driver（kubelet 与运行时一致），否则 kubelet 起不来'
+                     ~ ('  ← cgroup v2 下必须使用 systemd driver'
                         if (probe['cgroup_version'] | default('')) == 'v2' else '')
          }] }}
 
-- name: "判定 | containerd 是否存在"
+# ---------------------------------------------------------------- containerd
+- name: "判定 | containerd 版本与服务"
   ansible.builtin.set_fact:
     _cf: >-
       {{ _cf + [{
-           'level': ('ok' if (probe['containerd_bin'] | default('none')) != 'none' else 'info'),
+           'level': ('info' if (probe['containerd_bin'] | default('none')) == 'none'
+                     else ('warn' if (probe['containerd_ver'] | default('0.0')) is version(runtime_min_version_containerd | default('1.6'), '<')
+                           else 'ok')),
            'item': 'containerd',
-           'detail': (('版本 ' ~ (probe['containerd_ver'] | default('?')) ~ '，服务 ' ~ (probe['containerd_active'] | default('?')) ~ '，配置 ' ~ (probe['containerd_conf'] | default('?')))
-                      if (probe['containerd_bin'] | default('none')) != 'none'
-                      else '未安装（正常：KubeKey 会随集群一起安装并生成配置）')
+           'detail': ('未安装'
+                      if (probe['containerd_bin'] | default('none')) == 'none'
+                      else ('版本 ' ~ (probe['containerd_ver'] | default('?')) ~ '（' ~ (probe['containerd_major'] | default('?')) ~ '.x）'
+                            ~ '，服务 ' ~ (probe['containerd_active'] | default('?'))
+                            ~ '，模板映射 ' ~ ((runtime_containerd_templates | default({})).get(probe['containerd_major'] | default(''), '未定义'))
+                            ~ ('  ← 低于最低建议版本 ' ~ (runtime_min_version_containerd | default('1.6'))
+                               if (probe['containerd_ver'] | default('0.0')) is version(runtime_min_version_containerd | default('1.6'), '<') else '')))
          }] }}
 
-- name: "判定 | containerd 配置结构（1.x / 2.x 差异）"
+- name: "判定 | containerd 配置与版本一致性"
   ansible.builtin.set_fact:
     _cf: >-
       {{ _cf + [{
-           'level': ('info' if (probe['cri_style'] | default('none')) in ['none', '未显式配置'] else 'ok'),
-           'item': 'CRI 配置结构',
-           'detail': (probe['cri_style'] | default('未配置')) ~ '（config version=' ~ (probe['containerd_conf_version'] | default('?')) ~ '）'
-                     ~ ('  ← 2.x 把 CRI 拆成 runtime/images 两个插件，改配置时不要照抄 1.x 的段名'
-                        if 'v2' in (probe['cri_style'] | default('')) else '')
+           'level': ('warn' if ((probe['containerd_major'] | default('')) == '2' and (probe['cri_style'] | default('')) == 'v1')
+                             or ((probe['containerd_major'] | default('')) == '1' and (probe['cri_style'] | default('')) == 'v2')
+                     else ('ok' if (probe['cri_style'] | default('')) in ['v1', 'v2'] else 'info')),
+           'item': 'containerd 配置结构',
+           'detail': 'style=' ~ (probe['cri_style'] | default('absent'))
+                     ~ '（config version=' ~ (probe['containerd_conf_version'] | default('absent')) ~ '）'
+                     ~ ('  ← 配置风格与当前 ' ~ (probe['containerd_major'] | default('?')) ~ '.x 版本不匹配，可用 apply runtime 按版本模板重建'
+                        if ((probe['containerd_major'] | default('')) == '2' and (probe['cri_style'] | default('')) == 'v1')
+                           or ((probe['containerd_major'] | default('')) == '1' and (probe['cri_style'] | default('')) == 'v2')
+                        else '')
          }] }}
   when: (probe['containerd_bin'] | default('none')) != 'none'
 
-- name: "判定 | SystemdCgroup（必须为 true）"
+- name: "判定 | containerd SystemdCgroup"
   ansible.builtin.set_fact:
     _cf: >-
       {{ _cf + [{
            'level': ('ok' if (probe['systemd_cgroup'] | default('absent')) == 'true'
-                    else ('warn' if (probe['systemd_cgroup'] | default('absent')) == 'false' else 'info')),
+                    else ('fail' if (probe['systemd_cgroup'] | default('absent')) == 'false' else 'warn')),
            'item': 'SystemdCgroup',
            'detail': (probe['systemd_cgroup'] | default('absent'))
-                     ~ ('  ← 为 false 时与 kubelet 的 systemd driver 冲突，节点会 NotReady'
+                     ~ ('  ← 与 kubelet systemd driver 冲突，需改为 true'
                         if (probe['systemd_cgroup'] | default('')) == 'false' else '')
-                     ~ ('  ← 配置里未显式设置，KubeKey 安装后会写入；存量节点需人工确认'
+                     ~ ('  ← 未显式配置，建议通过 apply runtime 统一写入'
                         if (probe['systemd_cgroup'] | default('')) == 'absent' else '')
          }] }}
   when: (probe['containerd_bin'] | default('none')) != 'none'
 
-- name: "判定 | 仓库信任（certs.d / config_path）"
+- name: "判定 | containerd 仓库信任与 sandbox"
   ansible.builtin.set_fact:
     _cf: >-
       {{ _cf + [{
-           'level': ('ok' if (probe['certs_d'] | default('no')) == 'yes' or (probe['config_path'] | default('') | length) > 0 else 'info'),
-           'item': '仓库信任',
+           'level': ('warn' if ((runtime_registry_host | default('') | length) > 0 and (probe['certs_d'] | default('no')) != 'yes')
+                             or ((runtime_sandbox_image | default('') | length) > 0 and (probe['sandbox_image'] | default('')) != (runtime_sandbox_image | default('')))
+                     else 'ok'),
+           'item': '仓库信任与 sandbox',
            'detail': 'certs.d=' ~ (probe['certs_d'] | default('no'))
                      ~ '，config_path=' ~ (probe['config_path'] | default('未设置'))
-                     ~ (('  ← 内网 Harbor ' ~ runtime_registry_host ~ ' 需要 hosts.toml 或 config_path 才能拉镜像')
-                        if (runtime_registry_host | default('') | length) > 0
-                           and (probe['certs_d'] | default('no')) != 'yes'
-                           and (probe['config_path'] | default('') | length) == 0 else '')
-         }] }}
-
-- name: "判定 | pause 沙箱镜像"
-  ansible.builtin.set_fact:
-    _cf: >-
-      {{ _cf + [{
-           'level': ('warn' if (runtime_sandbox_image | default('') | length) > 0 and (probe['sandbox_image'] | default('')) != (runtime_sandbox_image | default('')) else 'info'),
-           'item': 'pause 镜像',
-           'detail': (probe['sandbox_image'] | default('未配置'))
-                     ~ (('  ← 期望 ' ~ runtime_sandbox_image ~ '，离线集群必须指到内网仓库，否则节点拉不起 Pod')
-                        if (runtime_sandbox_image | default('') | length) > 0 and (probe['sandbox_image'] | default('')) != (runtime_sandbox_image | default('')) else '')
+                     ~ '，sandbox=' ~ (probe['sandbox_image'] | default('未配置'))
          }] }}
   when: (probe['containerd_bin'] | default('none')) != 'none'
 
-- name: "判定 | containerd 数据根目录"
+# ---------------------------------------------------------------- docker
+- name: "判定 | docker 状态与 cgroup driver"
   ansible.builtin.set_fact:
     _cf: >-
       {{ _cf + [{
-           'level': 'info',
-           'item': 'containerd data-root',
-           'detail': probe['containerd_root'] | default('默认 /var/lib/containerd')
-         }] }}
-  when: (probe['containerd_bin'] | default('none')) != 'none'
-
-- name: "判定 | docker cgroup driver"
-  ansible.builtin.set_fact:
-    _cf: >-
-      {{ _cf + [{
-           'level': ('ok' if (probe['docker_cgroup_driver'] | default('none')) in ['systemd', 'none'] else 'fail'),
+           'level': ('info' if (probe['docker_bin'] | default('none')) == 'none'
+                     else ('warn' if (probe['docker_active'] | default('')) != 'active'
+                           else ('ok' if (probe['docker_cgroup_driver'] | default('')) == (runtime_expected_cgroup_driver | default('systemd')) else 'fail'))),
            'item': 'docker',
-           'detail': (('未安装（KubeKey 默认用 containerd）')
+           'detail': ('未安装'
                       if (probe['docker_bin'] | default('none')) == 'none'
-                      else ('版本 ' ~ (probe['docker_ver'] | default('?')) ~ '，cgroup driver=' ~ (probe['docker_cgroup_driver'] | default('?'))
-                            ~ '，data-root=' ~ (probe['docker_data_root'] | default('?'))
-                            ~ ('  ← cgroupfs 与 kubelet 的 systemd 不一致，必须改成 systemd'
-                               if (probe['docker_cgroup_driver'] | default('')) == 'cgroupfs' else '')))
+                      else ('版本 ' ~ (probe['docker_ver'] | default('?'))
+                            ~ '，服务 ' ~ (probe['docker_active'] | default('?'))
+                            ~ '，运行态 driver=' ~ (probe['docker_cgroup_driver'] | default('?'))
+                            ~ '，daemon.json=' ~ (probe['docker_daemon_json'] | default('absent'))
+                            ~ '（conf driver=' ~ (probe['docker_conf_cgroup'] | default('unset')) ~ '）'
+                            ~ ('  ← 与期望 ' ~ (runtime_expected_cgroup_driver | default('systemd')) ~ ' 不一致，可开启 runtime_apply_docker_config 后执行 apply runtime'
+                               if (probe['docker_active'] | default('')) == 'active'
+                                  and (probe['docker_cgroup_driver'] | default('')) != (runtime_expected_cgroup_driver | default('systemd')) else '')))
          }] }}
 
-- name: "判定 | 是否存量节点（已装 kubelet / 已有 kubelet.conf）"
+# ---------------------------------------------------------------- 存量节点
+- name: "判定 | 存量节点识别"
   ansible.builtin.set_fact:
     _cf: >-
       {{ _cf + [{
            'level': ('warn' if (probe['kubelet_bin'] | default('none')) != 'none' or (probe['kubeconfig'] | default('no')) == 'yes' else 'ok'),
            'item': '存量节点识别',
-           'detail': ('已存在 kubelet（' ~ (probe['kubelet_bin'] | default('?')) ~ '，服务 ' ~ (probe['kubelet_active'] | default('?')) ~ '，kubelet.conf=' ~ (probe['kubeconfig'] | default('no')) ~ '）'
-                      ~ '  ← 这台机器可能已在某个集群里，重装前必须确认归属，避免误加入/覆盖'
+           'detail': ('已存在 kubelet（服务 ' ~ (probe['kubelet_active'] | default('?')) ~ '，kubelet.conf=' ~ (probe['kubeconfig'] | default('no')) ~ '）  ← 重装前请确认归属'
                       if (probe['kubelet_bin'] | default('none')) != 'none' or (probe['kubeconfig'] | default('no')) == 'yes'
                       else '未发现 kubelet，属于全新节点')
          }] }}
@@ -136,12 +134,11 @@
     prep_runtimeinfo:
       cgroup: "{{ probe['cgroup_version'] | default('') }}"
       containerd: "{{ probe['containerd_ver'] | default('none') }}"
+      containerd_major: "{{ probe['containerd_major'] | default('none') }}"
       systemd_cgroup: "{{ probe['systemd_cgroup'] | default('') }}"
       cri_style: "{{ probe['cri_style'] | default('') }}"
       docker: "{{ probe['docker_ver'] | default('none') }}"
       docker_cgroup: "{{ probe['docker_cgroup_driver'] | default('') }}"
-      sandbox_image: "{{ probe['sandbox_image'] | default('') }}"
-      existing_node: "{{ 'yes' if (probe['kubelet_bin'] | default('none')) != 'none' else 'no' }}"
 
 - name: 输出 fail 级结论
   ansible.builtin.debug:

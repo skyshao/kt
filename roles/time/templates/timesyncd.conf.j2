@@ -1,0 +1,7 @@
+# {{ ansible_managed | default('由 kt 生成，请勿手工编辑') }}
+# 生成于 run_id={{ prep_run_id }}   实现=systemd-timesyncd   模式={{ time_ntp_mode }}
+[Time]
+NTP={{ ([time_ntp_server_ip] if time_ntp_mode == 'local' else time_ntp_upstreams) | join(' ') }}
+{% if time_ntp_fallback_public | default(false) | bool and time_ntp_mode != 'local' %}
+FallbackNTP=ntp.aliyun.com
+{% endif %}

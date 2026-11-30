@@ -1,3 +1,0 @@
-{% for h in groups['all'] | sort %}{{ hostvars[h].ansible_host | default(h) }} {{ h }}
-{% endfor %}{% for line in hosts_etc_hosts_extra | default([]) %}{{ line }}
-{% endfor %}

@@ -1,0 +1,32 @@
+---
+# ============================================================================
+# 30-ports.yml —— 本机端口占用、NodePort 冲突与防火墙检查
+# ============================================================================
+
+# NodePort 范围（用于校验是否与内核 net.ipv4.ip_local_port_range 重叠）
+ports_nodeport_range: [30000, 32767]
+
+# 是否检查 firewalld / ufw 状态
+ports_check_firewall: true
+
+# 监听白名单：这些端口被占用不算冲突（默认放行 22，避免 sshd 自身触发告警）
+ports_allow_listening:
+  - 22
+
+# K8s 核心端口清单：
+#   port  : 单端口或 "起-止" 范围
+#   proto : tcp / udp（默认 tcp）
+#   scope : all（全部节点）/ master（仅 k8s_master）/ worker（仅 k8s_worker）
+#   comp  : 组件说明
+ports_required:
+  - { port: 6443,        proto: tcp, scope: master, comp: kube-apiserver }
+  - { port: "2379-2380", proto: tcp, scope: master, comp: etcd }
+  - { port: 10257,       proto: tcp, scope: master, comp: kube-controller-manager }
+  - { port: 10259,       proto: tcp, scope: master, comp: kube-scheduler }
+  - { port: 10250,       proto: tcp, scope: all,    comp: kubelet }
+  - { port: 179,         proto: tcp, scope: all,    comp: Calico BGP }
+  - { port: 4789,        proto: udp, scope: all,    comp: VXLAN }
+  - { port: 5473,        proto: tcp, scope: master, comp: Calico Typha }
+
+# 现场按需追加，格式同上
+ports_extra: []

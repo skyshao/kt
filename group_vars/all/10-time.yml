@@ -1,0 +1,29 @@
+---
+# ============================================================================
+# 10-time.yml —— 时区与时间同步配置（支持 chrony / ntpd / systemd-timesyncd）
+# ============================================================================
+
+# ---- [现场必改] ----
+timezone: Asia/Shanghai
+
+# external : 所有节点直接指向 time_ntp_upstreams
+# local    : 由 ntp_server 组（若无则取 k8s_master 第一台）作内网时间源，其余节点同步该节点
+#            注意：systemd-timesyncd 仅支持客户端模式，不可作为 local 服务端
+time_ntp_mode: external
+
+time_ntp_upstreams:
+  - ntp.aliyun.com                # 离线环境请改为客户内网 NTP 地址，如 10.0.0.10
+
+# ---- [按需调整] ----
+# auto      : 自动沿用目标机当前已启用/已安装的实现（chrony / ntpd / timesyncd）
+# chrony    : 强制按 chrony 配置（需目标机已安装 chrony）
+# ntpd      : 强制按 ntpd 配置（需目标机已安装 ntp/ntpsec）
+# timesyncd : 强制按 systemd-timesyncd 配置
+time_sync_impl: auto
+
+time_ntp_fallback_public: false   # 上游不可达时是否追加公网兜底（默认关闭，避免离线环境噪音）
+time_ntp_allow_cidr: "10.0.0.0/8" # time_ntp_mode=local 时允许内网同步的网段
+
+# ---- [检查阈值] ----
+time_max_offset_warn_sec: 1       # 偏移超过 1 秒判 warn
+time_max_offset_sec: 5            # 偏移超过 5 秒判 fail

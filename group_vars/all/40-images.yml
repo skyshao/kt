@@ -1,0 +1,10 @@
+---
+# ============================================================================
+# 40-images.yml —— 镜像拷贝与批量导入（./kt images，后台依赖 skopeo）默认配置
+# 命令行参数优先级高于本文件。
+# ============================================================================
+
+images_insecure: true                    # 默认跳过自签/HTTP 仓库 TLS 校验
+images_default_os: linux                 # 指定 --arch 时默认搭配的 OS
+images_containerd_namespace: k8s.io      # containerd 导入默认命名空间
+images_remote_tmp_dir: /tmp/kt-images    # 远程 load 时在节点存放临时 tar 的目录

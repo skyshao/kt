@@ -1,0 +1,45 @@
+---
+# ============================================================================
+# 20-runtime.yml —— 容器运行时配置（支持 containerd 1.x/2.x 与 docker）
+#
+# 版本映射机制：
+#   containerd 按探测到的主版本号自动选择配置模板（1.x -> containerd-v1.toml.j2，
+#   2.x -> containerd-v2.toml.j2）。后续新增大版本只需加模板并在下方加一行映射。
+# ============================================================================
+
+# ---- [通用开关] ----
+# auto       : 探测节点已安装的运行时，按实际类型检查/配置
+# containerd : 只针对 containerd 执行 apply
+# docker     : 只针对 docker 执行 apply
+runtime_type: auto
+runtime_expected_cgroup_driver: systemd   # 与 kubelet 保持一致
+
+# ---- [containerd 配置] ----
+runtime_min_version_containerd: "1.6"
+runtime_containerd_conf: /etc/containerd/config.toml
+runtime_containerd_root: /var/lib/containerd
+runtime_containerd_state: /run/containerd
+runtime_certs_dir: /etc/containerd/certs.d
+runtime_sandbox_image: "registry.k8s.io/pause:3.10"   # 离线环境请改为内网镜像地址
+
+# 按主版本映射模板（路径相对于 roles/runtime/templates/，也支持绝对路径）
+runtime_containerd_templates:
+  "1": "containerd-v1.toml.j2"            # containerd 1.x（version = 2，io.containerd.grpc.v1.cri）
+  "2": "containerd-v2.toml.j2"            # containerd 2.x（version = 3，io.containerd.cri.v1.*）
+
+# apply 动作细粒度开关（改前均自动备份到 backup/runtime/）
+runtime_apply_containerd_config: false    # true=按上面版本映射渲染并写入 /etc/containerd/config.toml
+runtime_apply_certs_d: false              # true=预置 certs.d/<registry>/hosts.toml（1.6+ 与 2.x 通用）
+
+# 内网镜像仓库（供 certs.d/hosts.toml 与 docker insecure-registries 使用）
+runtime_registry_host: ""                 # 例：harbor.local:5000
+runtime_registry_plain_http: true         # true=HTTP 或自签 HTTPS（skip_verify）
+
+# ---- [docker 配置] ----
+runtime_docker_daemon_json: /etc/docker/daemon.json
+runtime_apply_docker_config: false        # true=安全合并更新 /etc/docker/daemon.json（保留已有无关字段）
+runtime_docker_data_root: ""              # 留空不改，如 "/data/docker"
+runtime_docker_insecure_registries: []    # 留空时若设置了 runtime_registry_host 且 plain_http=true 会自动加入
+runtime_docker_registry_mirrors: []       # 例：["https://mirror.ccs.tencentyun.com"]
+runtime_docker_log_max_size: "100m"
+runtime_docker_log_max_file: "3"

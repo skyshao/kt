@@ -1,7 +1,6 @@
 ---
 # ============================================================================
-# 时区与时间同步检查。
-# 关注三件事：时区对不对、有没有在同步、偏了多少。
+# 时区与时间同步检查（支持 chrony / ntpd / systemd-timesyncd）。
 # ============================================================================
 - name: 采集时间与 NTP 现状
   ansible.builtin.include_tasks: "{{ playbook_dir }}/lib/tasks/probe.yml"
@@ -26,11 +25,13 @@
   ansible.builtin.set_fact:
     _cf: >-
       {{ _cf + [{
-           'level': ('ok' if (probe['ntp_impl'] | default('none')) != 'none' else 'warn'),
+           'level': ('ok' if (probe['ntp_family'] | default('none')) != 'none' else 'fail'),
            'item': 'NTP 实现',
-           'detail': (probe['ntp_impl'] | default('none')) ~ '（active=' ~ (probe['ntp_active'] | default('?')) ~ '，enabled=' ~ (probe['ntp_enabled'] | default('?')) ~ '）'
-                     ~ ('  ← 未发现 chrony/ntpd/timesyncd，需先安装 chrony（本工具不代装）'
-                        if (probe['ntp_impl'] | default('none')) == 'none' else '')
+           'detail': (probe['ntp_family'] | default('none'))
+                     ~ ((' / ' ~ probe['ntp_service']) if (probe['ntp_service'] | default('none')) != 'none' else '')
+                     ~ '（active=' ~ (probe['ntp_active'] | default('?')) ~ '，enabled=' ~ (probe['ntp_enabled'] | default('?')) ~ '）'
+                     ~ ('  ← 未发现 chrony / ntpd / systemd-timesyncd，请先安装 chrony'
+                        if (probe['ntp_family'] | default('none')) == 'none' else '')
          }] }}
 
 - name: "判定 | 同步状态"
@@ -41,7 +42,7 @@
                     else ('warn' if (probe['ntp_active'] | default('')) == 'active' else 'fail')),
            'item': '同步状态',
            'detail': 'NTPSynchronized=' ~ (probe['ntp_synced'] | default('unknown'))
-                     ~ ('' if (probe['ntp_synced'] | default('')) in ['yes', 'true', '1'] else '  ← 未同步；节点间时钟漂移会导致 etcd 选举抖动与证书校验异常')
+                     ~ ('' if (probe['ntp_synced'] | default('')) in ['yes', 'true', '1'] else '  ← 未同步；时钟漂移会导致 etcd 选举抖动与证书异常')
          }] }}
 
 - name: "判定 | 时钟偏移"
@@ -52,8 +53,9 @@
                     else ('fail' if ((probe['ntp_offset_sec'] | float | abs) > (time_max_offset_sec | float))
                     else ('warn' if ((probe['ntp_offset_sec'] | float | abs) > (time_max_offset_warn_sec | float)) else 'ok'))),
            'item': '时钟偏移',
-           'detail': (probe['ntp_offset_sec'] | default('unknown')) ~ ' 秒（告警阈值 ' ~ time_max_offset_warn_sec ~ 's，失败阈值 ' ~ time_max_offset_sec ~ 's）'
-                     ~ ('  ← 无法获取偏移，请确认 ' ~ (probe['ntp_impl'] | default('NTP')) ~ ' 是否正常' if not (probe['ntp_offset_sec'] | default('unknown') is match('^-?[0-9.]+([eE][-+]?[0-9]+)?$')) else '')
+           'detail': (probe['ntp_offset_sec'] | default('unknown')) ~ ' 秒（告警阈值 ' ~ time_max_offset_warn_sec ~ 's，阻塞阈值 ' ~ time_max_offset_sec ~ 's）'
+                     ~ ('  ← 无法获取偏移，请确认 ' ~ (probe['ntp_service'] | default('NTP')) ~ ' 是否运行正常'
+                        if not (probe['ntp_offset_sec'] | default('unknown') is match('^-?[0-9.]+([eE][-+]?[0-9]+)?$')) else '')
          }] }}
 
 - name: "判定 | 上游时间源"
@@ -62,21 +64,22 @@
       {{ _cf + [{
            'level': ('ok' if (probe['ntp_conf_servers'] | default('') | length) > 0 or (probe['ntp_sources'] | default('') | length) > 0 else 'warn'),
            'item': '上游时间源',
-           'detail': '配置声明 [' ~ (probe['ntp_conf_servers'] | default('无')) ~ ']，实际使用 [' ~ (probe['ntp_sources'] | default('未知')) ~ ']'
-                     ~ ('' if (probe['ntp_conf_servers'] | default('') | length) > 0 else '  ← 未配置上游，离线环境应指向内网 NTP')
+           'detail': '配置 [' ~ (probe['ntp_conf_servers'] | default('无')) ~ ']，实际 [' ~ (probe['ntp_sources'] | default('未知')) ~ ']'
+                     ~ ('' if (probe['ntp_conf_servers'] | default('') | length) > 0 else '  ← 未配置上游，请检查 ' ~ (probe['ntp_conf'] | default('NTP 配置')))
          }] }}
 
 - name: "判定 | 内网时间源（仅 time_ntp_mode=local）"
-  # 只有 local 模式才关心选中的是哪台；顺带把「清单里没有 ntp_server 组」这件事说出来，
-  # 否则现场只会看到配置里冒出个主节点 IP，不知道为什么。
   ansible.builtin.set_fact:
     _cf: >-
       {{ _cf + [{
-           'level': ('ok' if (groups['ntp_server'] | default([]) | length) > 0 else 'warn'),
+           'level': ('fail' if (inventory_hostname == time_ntp_server_host and (probe['ntp_family'] | default('')) == 'timesyncd')
+                    else ('ok' if (groups['ntp_server'] | default([]) | length) > 0 else 'warn')),
            'item': '内网时间源',
            'detail': (time_ntp_server_host ~ '（' ~ time_ntp_server_ip ~ '）')
-                     ~ ('' if (groups['ntp_server'] | default([]) | length) > 0
-                        else '  ← 清单里没有 ntp_server 组，已退回主节点；要指定就在清单里建 ntp_server 组')
+                     ~ ('  ← 本机为 systemd-timesyncd，仅支持客户端，不能作 local 服务端，请改用 chrony 或 ntpd'
+                        if (inventory_hostname == time_ntp_server_host and (probe['ntp_family'] | default('')) == 'timesyncd')
+                        else ('' if (groups['ntp_server'] | default([]) | length) > 0
+                              else '  ← 清单无 ntp_server 组，默认取主节点'))
          }] }}
   when: (time_ntp_mode | default('external')) == 'local'
 
@@ -90,12 +93,13 @@
   ansible.builtin.set_fact:
     prep_timeinfo:
       timezone: "{{ probe['timezone'] | default('') }}"
-      impl: "{{ probe['ntp_impl'] | default('') }}"
+      family: "{{ probe['ntp_family'] | default('none') }}"
+      service: "{{ probe['ntp_service'] | default('none') }}"
       synced: "{{ probe['ntp_synced'] | default('') }}"
       offset: "{{ probe['ntp_offset_sec'] | default('') }}"
       conf: "{{ probe['ntp_conf'] | default('') }}"
 
-- name: 输出 fail 级结论（存在时立刻可见）
+- name: 输出 fail 级结论
   ansible.builtin.debug:
     msg: "✗ {{ inventory_hostname }}: {{ item.item }} — {{ item.detail }}"
   loop: "{{ _cf | selectattr('level', 'equalto', 'fail') | list }}"

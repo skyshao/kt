@@ -1,0 +1,27 @@
+# {{ ansible_managed | default('由 kt 生成，请勿手工编辑') }}
+# 适用版本：containerd 2.x（2.0+）  run_id={{ prep_run_id }}
+version = 3
+
+root = "{{ runtime_containerd_root | default('/var/lib/containerd') }}"
+state = "{{ runtime_containerd_state | default('/run/containerd') }}"
+
+[grpc]
+  max_recv_message_size = 16777216
+  max_send_message_size = 16777216
+
+[plugins.'io.containerd.cri.v1.images']
+  [plugins.'io.containerd.cri.v1.images'.pinned_images]
+    sandbox = "{{ runtime_sandbox_image | default('registry.k8s.io/pause:3.10') }}"
+
+  [plugins.'io.containerd.cri.v1.images'.registry]
+    config_path = "{{ runtime_certs_dir | default('/etc/containerd/certs.d') }}"
+
+[plugins.'io.containerd.cri.v1.runtime']
+  [plugins.'io.containerd.cri.v1.runtime'.containerd]
+    default_runtime_name = "runc"
+
+    [plugins.'io.containerd.cri.v1.runtime'.containerd.runtimes.runc]
+      runtime_type = "io.containerd.runc.v2"
+
+      [plugins.'io.containerd.cri.v1.runtime'.containerd.runtimes.runc.options]
+        SystemdCgroup = {{ 'true' if (runtime_expected_cgroup_driver | default('systemd')) == 'systemd' else 'false' }}

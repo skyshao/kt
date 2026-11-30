@@ -128,13 +128,13 @@ migrate_layout() {
   mkdir -p "${KT_GROUPVARS}"
 
   if [[ -f "${gv}/all.yml" ]]; then
-    if [[ -f "${KT_GROUPVARS}/vars.yml" ]]; then
-      warn "检测到旧的 ${gv}/all.yml，但它已被 ${KT_GROUPVARS}/vars.yml 取代（同名目录存在时旧文件不再加载）"
+    if [[ -f "${KT_GROUPVARS}/00-connection.yml" ]]; then
+      warn "检测到旧的 ${gv}/all.yml，但它已被 ${KT_GROUPVARS}/00-connection.yml 取代（同名目录存在时旧文件不再加载）"
       info "已把旧文件改名为 ${gv}/all.yml.bak，确认无差异后可自行删除"
       mv -f "${gv}/all.yml" "${gv}/all.yml.bak"
     else
-      mv -f "${gv}/all.yml" "${KT_GROUPVARS}/vars.yml"
-      info "已迁移 ${gv}/all.yml -> group_vars/all/vars.yml"
+      mv -f "${gv}/all.yml" "${KT_GROUPVARS}/00-connection.yml"
+      info "已迁移 ${gv}/all.yml -> group_vars/all/00-connection.yml"
     fi
   fi
 
@@ -171,15 +171,11 @@ require_vault() {
 # 'vault_default_password' is undefined" —— 一句话十三遍，看不出根因。
 # 这在「工作区还是旧布局 / 刚 clone 没 init」时必现，所以在跑 playbook 之前就拦下来。
 require_groupvars() {
-  [[ -f "${KT_GROUPVARS}/vars.yml" ]] || die \
-    "缺少参数文件：${KT_GROUPVARS}/vars.yml
+  [[ -f "${KT_GROUPVARS}/00-connection.yml" ]] || die \
+    "缺少连接参数文件：${KT_GROUPVARS}/00-connection.yml
   这个文件定义 ansible_user / ansible_password 等全部连接参数，缺了它每台机器都会报
   \"'vault_default_password' is undefined\"。
 
-  两种可能：
-    1) 从未初始化：./kt init
-    2) 工作区还是旧布局（group_vars/all.yml）：git fetch origin && git reset --hard origin/main
-       本工具会自动把 group_vars/all.yml 迁移到 group_vars/all/vars.yml
   排查：./kt doctor"
 }
 

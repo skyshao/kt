@@ -58,6 +58,7 @@ usage_main() {
   fetch                批量收集文件
   vault <子命令>       登录台账：init / edit / view / status / check / rekey
   backup <子命令>      备份：list / show / restore
+  images <子命令>      镜像管理（基于 skopeo）：copy / load（支持远程主机与多架构）/ sync / 原生透传
   ping                 登录凭据快速验证
   syntax               仅校验 playbook 语法
   help [命令]          帮助
@@ -161,7 +162,7 @@ $(_usage_modules_table)
 
 示例:
   ./kt check                        # 全部模块，报告在 reports/prep-report-<run_id>.md
-  ./kt check ports,netcheck
+  ./kt check time,ports
   ./kt check -g bj-test-node01 --strict
 EOF
 }
@@ -188,7 +189,7 @@ usage_apply() {
 
 示例:
   ./kt apply time
-  ./kt apply hosts,time -g k8s_master
+  ./kt apply time,runtime -g k8s_master
   ./kt apply runtime --dry-run --diff
 EOF
 }
@@ -271,7 +272,7 @@ usage_cmd() {
     report)  usage_report ;;
     ping)    usage_ping ;;
     syntax)  usage_syntax ;;
-    exec|cp|fetch|vault|backup)
+    exec|cp|fetch|vault|backup|images)
       # 由各子命令脚本自己维护，不在这里抄第二份
       exec bash "${KT_ROOT}/lib/cmd-${1}.sh" -h
       ;;

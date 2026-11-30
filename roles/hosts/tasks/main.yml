@@ -1,4 +1,0 @@
----
-# 只做检查。落盘动作统一放在根目录的 apply.yml（tags: apply-<模块>），
-# 这样 check 永远只走 check.yml，与 apply 彻底分开，互不牵连。
-- include_tasks: check.yml

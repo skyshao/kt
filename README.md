@@ -1,180 +1,113 @@
-# kt — K8s 安装前置检查与配置工具
+# kt — K8s 安装前置检查与批量运维工具
 
-面向交付工程师的**批量前置工具**：K8s 用 KubeKey 部署，这个工具负责把部署**之前**那堆"每台机器都得看一眼"的依赖与前置工作做扎实，并在交接前出一份能签字的检查报告。
+面向交付工程师的**轻量批量运维与 K8s 前置检查工具**：基于加密登录台账（不打通节点间 SSH 互信），提供日常批量运维（`vault / exec / cp / fetch`）以及核心前置检查与配置（`time / runtime / ports`）。
 
-## 它做什么 / 不做什么
+## 核心能力
 
-| 做 | 不做 |
-| --- | --- |
-| 节点互通：加密登录台账 + 批量下发命令/文件 | **不打通节点间 SSH 互信**，不改任何节点的 sshd 配置 |
-| 主机名与 `/etc/hosts`、时区与时间同步的检查与配置 | 不安装 K8s、不装 containerd/kubelet、不 `kk create cluster` |
-| 容器运行时（cgroup 驱动、仓库信任、sandbox 镜像）检查与预置 | 不碰 swap、内核模块、`ip_forward`、`bridge-nf-call-iptables`（KubeKey 自己会做） |
-| 端口占用与冲突、节点间端口连通性 | 不装任何依赖包（**只检查不安装**，输出缺失清单） |
-| 改任何配置前自动备份到 `backup/<服务>/<主机>/<run_id>/` | 不改 SELinux / 防火墙策略（只提示，避免与客户安全基线冲突） |
+### 1. 日常批量运维（开箱即用）
+- **`vault`**：加密登录台账管理（三层凭据优先级：主机 > 组 > 默认），口令仅存进程内存不落盘。
+- **`exec`**：批量执行命令（内置高危命令护栏）。
+- **`cp` / `fetch`**：批量分发 / 收集文件。
+- **`images`**：镜像管理（后台基于 `skopeo`）：仓库间拷贝、tar 推仓库、多架构 `--all` / 指定架构 `--arch`、批量 `load` 镜像 tar 至指定主机，以及全部 `skopeo` 原生命令透传。
+- **`ping` / `doctor` / `backup`**：凭据快速验证、控制机环境自检、配置改前自动备份与一键回滚。
+
+### 2. 核心前置模块（检查与落盘分离）
+
+| 模块 | 检查 (`check`) | 落盘 (`apply`) | 配置文件 | 说明 |
+| --- | :---: | :---: | --- | --- |
+| `time` | ✓ | ✓ | `group_vars/all/10-time.yml` | 时区与时间同步，自动区分并独立配置 **chrony / ntpd / systemd-timesyncd** |
+| `runtime` | ✓ | ✓ | `group_vars/all/20-runtime.yml` | 容器运行时：**containerd 按主版本映射模板**（`1.x -> containerd-v1.toml.j2`，`2.x -> containerd-v2.toml.j2` + `certs.d`）与 **docker**（`daemon.json` 安全合并） |
+| `ports` | ✓ | — | `group_vars/all/30-ports.yml` | K8s TCP/UDP 端口占用（支持白名单与进程名）、NodePort 与本地端口范围冲突、防火墙状态 |
+
+> 全部模块仅依赖 Ansible builtin 与 Shell 探针，**不需要安装任何 collection**。
+
+---
 
 ## 快速开始
 
 ```bash
-# 0) 首次：生成清单与加密台账
+# 0) 首次初始化：生成主机清单与加密台账
 ./kt init
-vim inventory/hosts.yml     # 填主机名与 ansible_host，按组挂名字
-./kt vault edit             # 填账号口令（加密台账）
-./kt doctor                 # 环境不对时先看这个
+vim inventory/hosts.yml     # 填写主机名与 ansible_host
+./kt vault edit             # 填写登录账号与口令
+./kt doctor                 # 控制机环境自检
+./kt ping                   # 验证连通性
 
-# 1) 体检：只读，不动机器
-./kt check
-#    收尾会打一屏概览：哪台通过、哪台不通过、各自几条阻塞
-#    主机            地址             通过  告警  阻塞  结论
-#    bj-test-node01  192.168.136.131    58     2     0  通过
-#    bj-test-node02  192.168.136.132    56     2     2  不通过
-less reports/prep-report-*.md  # 明细：GO / NO-GO、逐条阻塞项与处置建议
-
-# 2) 按需落地（每次改前自动备份）
-./kt apply time
-./kt apply hosts,time -g k8s_master
-
-# 3) 交接前复核：任何阻塞项直接失败
-./kt check --strict
-
-# 随手用：批量执行 / 分发 / 收集
-./kt exec -g all -a 'ss -lntp'
-./kt exec -g 'all:!bj-test-ix-node01' -a 'uptime'
+# 1) 随手批量运维
+./kt exec -g all -a 'uptime'
+./kt exec -g 'all:!node2' -a 'ss -lntp'
 ./kt cp ./local.conf /etc/foo.conf -g k8s_master -b
 ./kt fetch /etc/containerd/config.toml -g all -b
-```
 
-## 命令
+# 2) 只读检查（不改动节点，生成报告到 reports/）
+./kt check
+./kt check time,ports -g k8s_master
+./kt check --strict         # 有阻塞项直接非 0 退出
 
-```
-init        初始化工程（清单 + 加密台账）
-doctor      环境自检：ansible、清单、台账、目录、版本
-list        列出模块（--long 带说明）
-check       只读检查，默认跑全部模块并生成报告
-apply       落盘配置（改前先备份）
-report      单独生成报告
-exec        批量执行命令
-cp / fetch  批量分发 / 收集文件
-vault       台账：init / edit / view / status / check / rekey
-backup      list / show / restore
-ping        凭据连通性快速验证
-syntax      仅校验 playbook 语法
-help        帮助
-```
+# 3) 按需落盘配置（改前自动备份到 backup/<模块>/<主机>/<run_id>/）
+./kt apply time --dry-run --diff
+./kt apply time
+./kt apply runtime -e runtime_apply_containerd_config=true
+./kt apply runtime -e runtime_apply_docker_config=true
 
-参数：`-g` 指定主机、`-f` 并发、`-e` 追加变量、`--dry-run` 演练、
-`--list-hosts` 只看清单、`--strict` 阻塞即失败。
+# 4) 镜像拷贝与批量 load（支持多架构 --all 或指定架构 --arch）
+./kt images copy docker://src/app:v1 docker://harbor.local/proj/app:v1 --all --insecure --use-vault-creds
+./kt images copy ./app.tar docker://harbor.local/proj/app:v1 --arch arm64 --insecure
+./kt images load ./k8s-images.tar -g k8s_worker --all
+./kt images load ./multi-arch.tar -g 'k8s_worker:&arm-*' --arch arm64
+./kt images inspect docker://nginx:1.25 --override-arch arm64   # 原生透传
 
-每个命令的选项不同，用 `./kt <命令> -h` 看它自己的说明：
-
-```bash
-./kt -h           # 总览
-./kt check -h     # 模块表、--strict、报告路径
-./kt apply -h     # 能 apply 哪些模块、备份位置
-./kt exec -h      # 批量执行，传文件用 cp / fetch
-```
-
-## 模块
-
-| 模块 | 检查 | 配置 | 说明 |
-| --- | :---: | :---: | --- |
-| `connectivity` | ✓ | — | 台账覆盖率、凭据可用性、OS/架构/Python、SSH 策略、节点间可达性 |
-| `hosts` | ✓ | ✓ | 主机名规范、/etc/hosts 全节点解析（KubeKey 按 hostname 组集群） |
-| `time` | ✓ | ✓ | 时区、NTP 服务、同步状态、时钟偏移；可下发 chrony |
-| `runtime` | ✓ | ✓ | containerd / docker 版本、cgroup driver、仓库信任、sandbox 镜像 |
-| `ports` | ✓ | — | K8s 端口占用、防火墙放行、NodePort 与本地端口范围冲突 |
-| `netcheck` | ✓ | — | 节点间端口连通性：按端口需求表逐条验路径，区分「端口没启动」与「被 DROP」 |
-
-全部模块只用 Ansible builtin 加 shell 探针，**不需要装任何 collection**。
-
-新增模块 = 加一个 `roles/<name>/`（`tasks/check.yml` + 可选 `tasks/apply.yml`）+ 在 `modules/registry.yml` 注册一行，主脚本自动识别。
-
-## 节点清单
-
-最小写法（`inventory/hosts.yml.example` 就是这个）：
-
-```yaml
-all:
-  vars:      # global vars
-    ansible_python_interpreter: /usr/bin/python3
-  children:  # define groups
-    k8s_master:
-      hosts:
-        master1: { ansible_host: 10.50.1.170 }
-    k8s_worker:
-      hosts:
-        node2: { ansible_host: 10.50.1.140 }
-        node3: { ansible_host: 10.50.1.141 }
-```
-
-一行一台，要加字段就在同一行的花括号里用逗号分隔，例如
-`node01: { ansible_host: 10.50.1.150, node_arch: arm64 }`。
-
-全参数写法（`netcheck_addr` / `node_arch` / `ansible_python_interpreter`）见 `docs/01` §1.1。
-
-## 登录台账（不打通互信）
-
-`group_vars/all/vault.yml`（ansible-vault 加密）三层：
-
-```yaml
-vault_default_user: root            # 1) 默认账号
-vault_default_password: "..."
-
-vault_group_credentials:            # 2) 按组覆盖
-  k8s_master: { user: ops, password: "..." }
-
-vault_credentials:                  # 3) 按主机覆盖（优先级最高）
-  bj-test-cpu-worker01: { user: admin, password: "..." }
-```
-
-控制机用台账里的凭据直连每台节点，**目标机 sshd 配置一行不改**。KubeKey 自身也是靠 `config-sample.yaml` 里的账号登录节点，不需要节点互信。
-
-三个字段各管一件事：`user` 是 ssh 登录账号，`password` 是 ssh 登录口令（需控制机装 `sshpass`），`become_password` 是 sudo 提权口令。Ubuntu 默认 root 无口令，要写成 `ubuntu` 账号 + 两个口令（见 `docs/01` §3.6）。
-
-Vault 口令不落盘：交互输入只存进程内存，通过可执行 `vault-pass-client.sh` 传给 Ansible。也支持 `KT_VAULT_PASSWORD` / `KT_VAULT_PASS_FILE`。
-
-## 备份
-
-任何 `apply` 在改文件前，把原文件拉回控制机：
-
-```
-backup/<服务>/<主机名>/<run_id>/<文件的绝对路径>
-backup/time/bj-test-cpu-master01/20261114-093000/etc/chrony.conf
-backup/time/bj-test-cpu-master01/20261114-093000/MANIFEST.txt
-```
-
-```bash
+# 5) 查看与回滚备份
 ./kt backup list
 ./kt backup show time
-./kt backup restore time 20261114-093000          # 预览
-./kt backup restore time 20261114-093000 --yes    # 回滚
+./kt backup restore time <run_id> --yes
 ```
 
-## 目录
+---
 
+## 配置分层结构
+
+Ansible 自动按字母序加载 `group_vars/all/*.yml`，按职责拆分，便于维护：
+
+```text
+inventory/
+└── hosts.yml                   # 现场主机清单（IP、分组）
+
+group_vars/all/
+├── 00-connection.yml           # 底层 SSH 连接与台账映射（固定，平时无需修改）
+├── 10-time.yml                 # 时区、NTP 模式（external/local）、上游与网段
+├── 20-runtime.yml              # containerd 版本模板映射、certs.d、docker daemon.json 参数
+├── 30-ports.yml                # TCP/UDP 端口清单、白名单、NodePort 范围
+├── 40-images.yml               # ./kt images 默认配置（TLS 校验、默认 OS、containerd 命名空间等）
+└── vault.yml                   # 加密登录台账（./kt vault edit，不入库）
 ```
-kt/            主入口
-site.yml             体检编排：一个模块一个 play，tag 即模块名
-apply.yml            落地编排：tag 为 apply-<模块>，只在 apply 时用
-play-report.yml      汇总报告 play（上面两个共用）
-modules/registry.yml 模块注册表
-lib/                 common.sh / usage.sh / registry.py / summary.py / cmd-*.sh / tasks/*.yml
-roles/<module>/      tasks/{check,apply}.yml、files/*_probe.sh、templates/
-group_vars/all/      vars.yml（参数）、vault.yml（加密台账，不入库）
-inventory/           hosts.yml（现场清单）
-backup/ reports/ logs/  运行产物（按服务 / run_id 分目录）
+
+### containerd 版本模板映射说明
+
+在 `group_vars/all/20-runtime.yml` 中定义主版本与模板的映射：
+
+```yaml
+runtime_containerd_templates:
+  "1": "containerd-v1.toml.j2"   # containerd 1.x（version = 2，io.containerd.grpc.v1.cri）
+  "2": "containerd-v2.toml.j2"   # containerd 2.x（version = 3，io.containerd.cri.v1.*）
 ```
 
-## 控制机要求
+- `check` 时会自动探测节点 `containerd` 主版本，检查配置结构是否与版本匹配。
+- `apply runtime`（开启 `runtime_apply_containerd_config: true`）时会自动按主版本选用对应模板渲染，并在写入前备份原文件。
+- 后续支持新版本只需在 `roles/runtime/templates/` 新增模板并在映射中追加一行。
 
-- Linux，Python 3.8+，`ansible-core 2.15+`，`ssh` 客户端；口令登录另需 `sshpass`；
-- 不装 collection 也能完整跑完 `check` 与 `apply`；
-- 工程目录不要放在 `/tmp` 这类全局可写目录下，否则 Ansible 会忽略 `ansible.cfg`；
-- 脚本保持 LF 行尾。Windows 只用于编辑，不支持运行。
+---
 
-## 文档
+## 环境与依赖要求
 
-| 文件 | 内容 |
-| --- | --- |
-| `docs/01-配置清单.md` | 清单全参数实例、vars.yml 参数、台账、命令行选项 |
-| `docs/02-模块说明.md` | 6 个模块查什么、判定口径、常见处理动作 |
-| `docs/04-备份恢复与交接.md` | 备份结构、回滚、常见报错、交接清单 |
+### 控制机
+- **必需**：Linux（Bash）、Python 3.8+（含 `PyYAML`，`python3 -c 'import yaml'` 可用）、`ansible-core >= 2.15`、OpenSSH 客户端（`ssh`）、基础归档工具（`tar` / `realpath`）；不需要额外安装 Ansible Collection。
+- **按场景可选**：
+  - `sshpass`：台账中配置了**口令登录**时必需；仅使用私钥登录且 `vault_default_password` 留空时可不装。
+  - `skopeo`：使用 `./kt images` 的 `copy`、`sync`、原生命令透传、从仓库 `load` 或按 `--arch` 预裁剪时必需；仅执行纯本地 tar 包直传 `load` 时可不装。支持随包放到 `bin/skopeo`（或通过 `KT_SKOPEO_BIN` 指定）免安装使用，也可通过系统包管理器安装。
+  - `git`：仅 `./kt doctor` 检查仓库版本与分支状态时使用，未安装不影响核心功能。
+- 脚本保持 LF 行尾。Windows 仅用于编辑，不支持直接运行。
+
+### 目标节点（被管主机）
+- 需要 `python3`（默认 `/usr/bin/python3`），不需要安装 `ansible`、`sshpass` 或 `skopeo`。
+- 仅使用 `./kt images load` 导入镜像时，目标节点需要有 `containerd`（`ctr`）或 `docker`。
