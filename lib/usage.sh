@@ -56,6 +56,7 @@ usage_main() {
   exec                 批量执行命令
   cp                   批量分发文件
   fetch                批量收集文件
+  sync                 跨节点/外部服务器批量同步目录（支持大文件断点续传与后台运行）
   vault <子命令>       登录台账：init / edit / view / status / check / rekey
   backup <子命令>      备份：list / show / restore
   images <子命令>      镜像管理（基于 skopeo）：copy / load（支持远程主机与多架构）/ sync / 原生透传
@@ -272,7 +273,7 @@ usage_cmd() {
     report)  usage_report ;;
     ping)    usage_ping ;;
     syntax)  usage_syntax ;;
-    exec|cp|fetch|vault|backup|images)
+    exec|cp|fetch|sync|vault|backup|images)
       # 由各子命令脚本自己维护，不在这里抄第二份
       exec bash "${KT_ROOT}/lib/cmd-${1}.sh" -h
       ;;

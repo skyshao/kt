@@ -26,7 +26,7 @@ RAW_ARGS=("$@")
 # 这五条命令的 -h 也一并转交，各自打印自己的用法，不会出主帮助。
 if [[ -n "${1:-}" ]]; then
   case "$1" in
-    exec|cp|fetch|vault|backup|images)
+    exec|cp|fetch|sync|vault|backup|images)
       _sub="$1"
       shift
       exec bash "${KT_ROOT}/lib/cmd-${_sub}.sh" "$@"
@@ -118,7 +118,7 @@ fi
 
 # 命令名先校验：写错一个字母不该等到装好 ansible、连上节点才发现
 case "$CMD_" in
-  init|list|doctor|check|apply|report|exec|cp|fetch|vault|backup|images|ping|syntax) ;;
+  init|list|doctor|check|apply|report|exec|cp|fetch|sync|vault|backup|images|ping|syntax) ;;
   *) die "没有这个命令：${CMD_}
   全部命令：./kt -h
   单个命令：./kt help <命令>" ;;
@@ -179,7 +179,7 @@ prepare_dirs
 # 前面（如 ./kt -v vault view）。此时只把非选项参数交过去，子命令自己的
 # 选项本来就解析不了（-g/-a 会先被判成未知选项），不在这里假装支持。
 case "$CMD_" in
-  exec|cp|fetch|vault|backup|images)
+  exec|cp|fetch|sync|vault|backup|images)
     exec bash "${KT_ROOT}/lib/cmd-${CMD_}.sh" ${POSARGS[@]+"${POSARGS[@]}"}
     ;;
 esac

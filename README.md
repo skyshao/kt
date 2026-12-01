@@ -8,6 +8,7 @@
 - **`vault`**：加密登录台账管理（三层凭据优先级：主机 > 组 > 默认），口令仅存进程内存不落盘。
 - **`exec`**：批量执行命令（内置高危命令护栏）。
 - **`cp` / `fetch`**：批量分发 / 收集文件。
+- **`sync`**：批量目录同步（支持从集群内主机、外部服务器或控制机本机同步目录到所有目标节点；默认自动提权、自动排除源主机，针对模型权重等大文件提供 `rsync` 断点续传、SSH 保活、磁盘空间预检、限速重试与 `--bg` 后台运行）。
 - **`images`**：镜像管理（后台基于 `skopeo`）：仓库间拷贝、tar 推仓库、多架构 `--all` / 指定架构 `--arch`、批量 `load` 镜像 tar 至指定主机，以及全部 `skopeo` 原生命令透传。
 - **`ping` / `doctor` / `backup`**：凭据快速验证、控制机环境自检、配置改前自动备份与一键回滚。
 
@@ -38,6 +39,7 @@ vim inventory/hosts.yml     # 填写主机名与 ansible_host
 ./kt exec -g 'all:!node2' -a 'ss -lntp'
 ./kt cp ./local.conf /etc/foo.conf -g k8s_master -b
 ./kt fetch /etc/containerd/config.toml -g all -b
+./kt sync master1:/data/models/qwen-72b --temp-dir /data/kt-cache -f 3 --bwlimit 200M --bg
 
 # 2) 只读检查（不改动节点，生成报告到 reports/）
 ./kt check
@@ -105,6 +107,7 @@ runtime_containerd_templates:
 - **必需**：Linux（Bash）、Python 3.8+（含 `PyYAML`，`python3 -c 'import yaml'` 可用）、`ansible-core >= 2.15`、OpenSSH 客户端（`ssh`）、基础归档工具（`tar` / `realpath`）；不需要额外安装 Ansible Collection。
 - **按场景可选**：
   - `sshpass`：台账中配置了**口令登录**时必需；仅使用私钥登录且 `vault_default_password` 留空时可不装。
+  - `rsync`：使用 `./kt sync` 时推荐在控制机与节点安装，以启用大文件断点续传与增量同步；缺失时 `--engine auto` 会自动降级为 `tar` 流式传输。
   - `skopeo`：使用 `./kt images` 的 `copy`、`sync`、原生命令透传、从仓库 `load` 或按 `--arch` 预裁剪时必需；仅执行纯本地 tar 包直传 `load` 时可不装。支持随包放到 `bin/skopeo`（或通过 `KT_SKOPEO_BIN` 指定）免安装使用，也可通过系统包管理器安装。
   - `git`：仅 `./kt doctor` 检查仓库版本与分支状态时使用，未安装不影响核心功能。
 - 脚本保持 LF 行尾。Windows 仅用于编辑，不支持直接运行。
