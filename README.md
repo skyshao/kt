@@ -104,7 +104,8 @@ runtime_containerd_templates:
 ## 环境与依赖要求
 
 ### 控制机
-- **必需**：Linux（Bash）、Python 3.8+（含 `PyYAML`，`python3 -c 'import yaml'` 可用）、`ansible-core >= 2.15`、OpenSSH 客户端（`ssh`）、基础归档工具（`tar` / `realpath`）；不需要额外安装 Ansible Collection。
+- **必需**：Linux（Bash）、**Python 3.9+**（`ansible-core 2.15` 自身的硬要求，3.6/3.7/3.8 装不上；含 `PyYAML`，`python3 -c 'import yaml'` 可用）、`ansible-core >= 2.15`、OpenSSH 客户端（`ssh`）、基础归档工具（`tar` / `realpath`）；不需要额外安装 Ansible Collection。
+- **装法**：`python3 -m pip install 'ansible-core>=2.15,<2.19'`。**`yum install ansible-core` 在国产化系统上通常报 `No match for argument`** —— 那是 RHEL 8+/EPEL 的拆分包名，麒麟 / 统信自建源里没有；源里的 `ansible` 若存在也是 2.9，不支持本工具全量使用的 `ansible.builtin.*` 写法，装了也跑不了。控制机 Python 只有 3.7 及以下时，换一台 Ubuntu 22.04 / openEuler 22.03 / Rocky 9 当控制机，比在国产化系统上凑 Python 省事。详见 `docs/04` §6.10。
 - **按场景可选**：
   - `sshpass`：台账中配置了**口令登录**时必需；仅使用私钥登录且 `vault_default_password` 留空时可不装。
   - `rsync`：使用 `./kt sync` 时推荐在控制机与节点安装，以启用大文件断点续传与增量同步；缺失时 `--engine auto` 会自动降级为 `tar` 流式传输。
