@@ -9,7 +9,8 @@
 - **`exec`**：批量执行命令（内置高危命令护栏）。
 - **`cp` / `fetch`**：批量分发 / 收集文件。
 - **`sync`**：批量目录同步（支持从集群内主机、外部服务器或控制机本机同步目录到所有目标节点；默认自动提权、自动排除源主机，针对模型权重等大文件提供 `rsync` 断点续传、SSH 保活、磁盘空间预检、限速重试与 `--bg` 后台运行）。
-- **`images`**：镜像管理（后台基于 `skopeo`）：仓库间拷贝、tar 推仓库、多架构 `--all` / 指定架构 `--arch`、批量 `load` 镜像 tar 至指定主机，以及全部 `skopeo` 原生命令透传。
+- **`images`**：镜像管理（后台基于 `skopeo`）：仓库间拷贝（默认多架构）、tar 推仓库、多架构 `--all` / 指定架构 `--arch`、批量 `load` 镜像 tar 至指定主机，以及全部 `skopeo` 原生命令透传。
+- **`disk`**：磁盘盘点与安全初始化（`ls` / `init`）：只读识别系统盘与可初始化裸盘；`init` 强制显式指定 `-g`，严格拒绝系统盘与已有文件系统/分区的非空盘，改前自动备份 `/etc/fstab` 并写入 UUID 持久化挂载（默认 `xfs`、`defaults,nofail`）。
 - **`ping` / `doctor` / `backup`**：凭据快速验证、控制机环境自检、配置改前自动备份与一键回滚。
 
 ### 2. 核心前置模块（检查与落盘分离）
@@ -53,14 +54,19 @@ vim inventory/hosts.yml     # 填写主机名与 ansible_host
 ./kt apply runtime -e runtime_apply_containerd_config=true
 ./kt apply runtime -e runtime_apply_docker_config=true
 
-# 4) 镜像拷贝与批量 load（支持多架构 --all 或指定架构 --arch）
-./kt images copy docker://src/app:v1 docker://harbor.local/proj/app:v1 --all --insecure --use-vault-creds
+# 4) 镜像拷贝与批量 load（copy 默认多架构，也支持 --arch 指定单架构或 --no-all）
+./kt images copy docker://src/app:v1 docker://harbor.local/proj/app:v1 --insecure --use-vault-creds
 ./kt images copy ./app.tar docker://harbor.local/proj/app:v1 --arch arm64 --insecure
 ./kt images load ./k8s-images.tar -g k8s_worker --all
 ./kt images load ./multi-arch.tar -g 'k8s_worker:&arm-*' --arch arm64
 ./kt images inspect docker://nginx:1.25 --override-arch arm64   # 原生透传
 
-# 5) 查看与回滚备份
+# 5) 磁盘盘点与初始化（默认 xfs + defaults,nofail，遇到非空盘严格拒绝）
+./kt disk ls -g all
+./kt disk init vdd /qingstor -g k8s_worker --dry-run
+./kt disk init vdd -g k8s_worker
+
+# 6) 查看与回滚备份
 ./kt backup list
 ./kt backup show time
 ./kt backup restore time <run_id> --yes

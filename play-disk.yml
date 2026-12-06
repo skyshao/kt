@@ -1,0 +1,127 @@
+---
+# ============================================================================
+# kt 磁盘盘点与初始化编排（由 ./kt disk 调用）
+#
+#   ./kt disk ls              -> --tags disk-ls   (只读盘点块设备)
+#   ./kt disk init ...        -> --tags disk-init (安全预检 -> 备份 fstab -> 格式化挂载)
+#
+# 仅使用 ansible.builtin，不依赖任何外部 Collection。
+# ============================================================================
+
+- name: "预检 | 参数装载"
+  hosts: all
+  gather_facts: false
+  tags: [always]
+  tasks:
+    - name: "预检 | group_vars/all/00-connection.yml 是否已加载"
+      ansible.builtin.assert:
+        that:
+          - prep_cred is defined
+          - prep_default_user is defined
+          - ansible_user is defined
+        fail_msg: >-
+          group_vars/all/00-connection.yml 没有被加载，Ansible 拿不到登录账号与提权口令。
+          请确认工作区布局完整，或执行 ./kt doctor 排查。
+        quiet: true
+
+- name: "磁盘 | 块设备只读盘点"
+  hosts: all
+  gather_facts: false
+  become: true
+  tags: [disk-ls]
+  tasks:
+    - name: "盘点 | 采集块设备与挂载信息"
+      ansible.builtin.script:
+        cmd: "{{ (playbook_dir ~ '/lib/disk/disk_ls.sh') | quote }}"
+      changed_when: false
+      check_mode: false
+      register: _disk_ls
+
+    - name: "盘点 | 输出节点磁盘清单"
+      ansible.builtin.debug:
+        msg: "{{ _disk_ls.stdout_lines }}"
+
+- name: "磁盘 | 安全预检、备份 fstab 与格式化挂载"
+  hosts: all
+  gather_facts: false
+  become: true
+  tags: [disk-init]
+  vars:
+    disk_device: ""
+    disk_mount_dir: "/data"
+    disk_fs: "xfs"
+    disk_mount_opts: "defaults,nofail"
+    disk_label: ""
+    disk_owner: ""
+    disk_mode: ""
+    disk_allow_nonempty: false
+    disk_dry_run: false
+  tasks:
+    - name: "预检 | 执行远端磁盘安全校验"
+      ansible.builtin.script:
+        cmd: >-
+          {{ (playbook_dir ~ '/lib/disk/disk_init.sh') | quote }}
+          --mode check
+          --device {{ disk_device | quote }}
+          --mount-dir {{ disk_mount_dir | quote }}
+          --fs {{ disk_fs | quote }}
+          --opts {{ disk_mount_opts | quote }}
+          --label {{ disk_label | quote }}
+          --owner {{ disk_owner | quote }}
+          --mode-perm {{ disk_mode | quote }}
+          --allow-nonempty {{ (disk_allow_nonempty | bool) | ternary('true', 'false') }}
+      changed_when: false
+      check_mode: false
+      failed_when: false
+      register: _disk_check
+
+    - name: "预检 | 解析磁盘状态"
+      ansible.builtin.set_fact:
+        _disk_state: "{{ (_disk_check.stdout | default('') | regex_findall('(?m)^KT_DISK_STATE=([A-Z_]+)$') | last) | default('BLOCKED') }}"
+
+    - name: "预检 | 输出校验结果"
+      ansible.builtin.debug:
+        msg: "{{ _disk_check.stdout_lines | default([]) }}"
+
+    - name: "预检 | 存在阻塞项，中止当前节点操作"
+      ansible.builtin.fail:
+        msg: >-
+          磁盘预检未通过（rc={{ _disk_check.rc | default(1) }}, state={{ _disk_state }}）：
+          {{ (_disk_check.stdout_lines | default([])) | join(' | ') }}
+          {{ _disk_check.stderr | default('') }}
+      when: _disk_check.rc | default(1) | int != 0 or _disk_state == 'BLOCKED'
+
+    - name: "备份 | 修改 /etc/fstab 前备份原文件"
+      ansible.builtin.include_tasks: "{{ playbook_dir }}/lib/tasks/backup.yml"
+      vars:
+        backup_service: disk
+        backup_files:
+          - /etc/fstab
+      when:
+        - not (disk_dry_run | bool)
+        - _disk_state in ['READY', 'FIX_FSTAB']
+
+    - name: "落盘 | 格式化并挂载磁盘（或补写 fstab）"
+      ansible.builtin.script:
+        cmd: >-
+          {{ (playbook_dir ~ '/lib/disk/disk_init.sh') | quote }}
+          --mode apply
+          --device {{ disk_device | quote }}
+          --mount-dir {{ disk_mount_dir | quote }}
+          --fs {{ disk_fs | quote }}
+          --opts {{ disk_mount_opts | quote }}
+          --label {{ disk_label | quote }}
+          --owner {{ disk_owner | quote }}
+          --mode-perm {{ disk_mode | quote }}
+          --allow-nonempty {{ (disk_allow_nonempty | bool) | ternary('true', 'false') }}
+      when:
+        - not (disk_dry_run | bool)
+        - _disk_state in ['READY', 'FIX_FSTAB']
+      register: _disk_apply
+
+    - name: "落盘 | 输出执行结果"
+      ansible.builtin.debug:
+        msg: "{{ _disk_apply.stdout_lines | default([]) }}"
+      when:
+        - not (disk_dry_run | bool)
+        - _disk_state in ['READY', 'FIX_FSTAB']

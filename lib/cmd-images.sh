@@ -5,7 +5,7 @@
 #   2) 仓库/归档拷贝：./kt images copy（仓库间拷贝、tar 推仓库、仓库导出 tar）
 #   3) 批量同步：./kt images sync
 #   4) 镜像导入：./kt images load（支持本机导入，也支持 -g 批量分发并导入到指定主机）
-#   5) 架构控制：统一支持 --all（多架构）或 --arch <amd64|arm64|...>（指定架构）
+#   5) 架构控制：copy 默认多架构（--all），支持 --no-all 切回单架构；load/sync 支持 --all 或 --arch <amd64|arm64|...>
 # ============================================================================
 set -Eeuo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
@@ -26,8 +26,8 @@ usage() {
   未在上方列出的子命令会直接原样透传给后台 skopeo。
 
 常用选项（copy / load / sync 通用）:
-  --all                        多架构模式（拷贝/导入全部平台架构）
-  --arch ARCH                  指定架构，如 amd64 / arm64（可配合 --os，默认 linux）
+  --all                        多架构模式（copy 默认开启；load / sync 需显式指定）
+  --arch ARCH                  指定架构，如 amd64 / arm64（可配合 --os，默认 linux；copy 指定时自动关闭默认 --all）
   --os OS                      指定 OS（默认 linux，仅与 --arch 配合生效）
   --insecure                   跳过源和目标 TLS 校验（内网 HTTP / 自签 Harbor）
   --src-creds USER:PASS        源仓库认证
@@ -46,12 +46,13 @@ load 专用选项:
   --dry-run                    演练模式，打印计划不实际执行
 
 copy 专用选项:
-  --format FMT                 导出本地 tar 时的格式：docker（默认）或 oci
+  --no-all                     关闭 copy 默认的多架构模式，仅拷贝当前主机单架构
+  --format FMT                 导出本地 tar 时的格式：多架构默认 oci，单架构默认 docker
   --                           之后的参数原样追加给后台 skopeo
 
 示例:
-  # 1) 不同镜像仓库间拷贝（多架构）
-  ./kt images copy docker://registry.k8s.io/pause:3.10 docker://harbor.local/k8s/pause:3.10 --all --insecure --use-vault-creds
+  # 1) 不同镜像仓库间拷贝（默认多架构，无需再传 --all）
+  ./kt images copy docker://registry.k8s.io/pause:3.10 docker://harbor.local/k8s/pause:3.10 --insecure --use-vault-creds
 
   # 2) 不同镜像仓库间拷贝（指定 arm64 架构）
   ./kt images copy docker://nginx:1.25 docker://harbor.local/lib/nginx:1.25 --arch arm64 --insecure
@@ -93,6 +94,38 @@ require_skopeo() {
   任选一种方式解决：
     1) 随包携带（推荐离线环境）：将对应架构的静态 skopeo 放入 ${KT_ROOT}/bin/skopeo 并 chmod +x
     2) 系统安装：sudo apt-get install -y skopeo  或  sudo dnf install -y skopeo"
+}
+
+# 当控制机未配置 ~/.config/containers/policy.json 或 /etc/containers/policy.json 时
+# （例如离线环境直接放入 bin/skopeo 静态二进制），自动使用随包默认策略，避免报
+# "Error loading trust policy: no policy.json file found"。
+SKOPEO_POLICY_ARGS=()
+resolve_skopeo_policy() {
+  SKOPEO_POLICY_ARGS=()
+  local arg
+  for arg in "$@"; do
+    case "$arg" in
+      --policy|--policy=*|--insecure-policy)
+        return 0
+        ;;
+    esac
+  done
+
+  if [[ -n "${KT_SKOPEO_POLICY:-}" ]]; then
+    [[ -f "${KT_SKOPEO_POLICY}" ]] || die "KT_SKOPEO_POLICY 指向的文件不存在：${KT_SKOPEO_POLICY}"
+    SKOPEO_POLICY_ARGS=(--policy "${KT_SKOPEO_POLICY}")
+    return 0
+  fi
+
+  if [[ -f "${HOME:-}/.config/containers/policy.json" || -f "/etc/containers/policy.json" ]]; then
+    return 0
+  fi
+
+  if [[ -f "${KT_ROOT}/lib/skopeo-policy.json" ]]; then
+    SKOPEO_POLICY_ARGS=(--policy "${KT_ROOT}/lib/skopeo-policy.json")
+  else
+    SKOPEO_POLICY_ARGS=(--insecure-policy)
+  fi
 }
 
 # 从加密台账读取仓库凭据：优先按目标域名匹配 vault_registry_credentials，其次回退全局 vault_registry_username/password
@@ -165,17 +198,20 @@ normalize_ref() {
 # ============================================================================
 cmd_copy() {
   require_skopeo
-  local SRC="" DEST="" ARCH="" OS="linux" FORMAT="docker"
-  local ALL_ARCH=false INSECURE=false USE_VAULT=false DRY_RUN=false
-  local SRC_CREDS="" DEST_CREDS=""
+  local SRC="" DEST="" ARCH="" OS="linux" FORMAT=""
+  local FORMAT_SET=false
+  local ALL_ARCH=true EXPLICIT_ALL=false NO_ALL=false
+  local INSECURE=false USE_VAULT=false DRY_RUN=false
+  local SRC_CREDS="" DEST_CREDS="" AUTO_SINGLE_REASON=""
   local -a EXTRA=()
 
   while [[ $# -gt 0 ]]; do
     case "$1" in
-      --all)             ALL_ARCH=true; shift ;;
+      --all)             ALL_ARCH=true; EXPLICIT_ALL=true; shift ;;
+      --no-all)          ALL_ARCH=false; NO_ALL=true; shift ;;
       --arch)            ARCH="$2"; shift 2 ;;
       --os)              OS="$2"; shift 2 ;;
-      --format)          FORMAT="$2"; shift 2 ;;
+      --format)          FORMAT="$2"; FORMAT_SET=true; shift 2 ;;
       --insecure)        INSECURE=true; shift ;;
       --src-creds)       SRC_CREDS="$2"; shift 2 ;;
       --dest-creds)      DEST_CREDS="$2"; shift 2 ;;
@@ -194,18 +230,57 @@ cmd_copy() {
   done
 
   [[ -n "$SRC" && -n "$DEST" ]] || die "用法：./kt images copy <SRC> <DEST> [选项]"
-  if $ALL_ARCH && [[ -n "$ARCH" ]]; then
+  if $EXPLICIT_ALL && $NO_ALL; then
+    die "--all 与 --no-all 不能同时指定"
+  fi
+  if $EXPLICIT_ALL && [[ -n "$ARCH" ]]; then
     die "--all 与 --arch 不能同时指定"
+  fi
+  if [[ -n "$ARCH" ]]; then
+    ALL_ARCH=false
+  fi
+  if $ALL_ARCH && ! $EXPLICIT_ALL && ((${#EXTRA[@]} > 0)); then
+    local extra_arg
+    for extra_arg in "${EXTRA[@]}"; do
+      case "$extra_arg" in
+        --multi-arch|--multi-arch=*)
+          ALL_ARCH=false
+          break
+          ;;
+      esac
+    done
   fi
   if $USE_VAULT && [[ -z "$DEST_CREDS" ]]; then
     DEST_CREDS="$(read_vault_registry_creds "$DEST")"
+  fi
+
+  if ! $FORMAT_SET; then
+    if $ALL_ARCH; then
+      FORMAT="oci"
+    else
+      FORMAT="docker"
+    fi
   fi
 
   local norm_src norm_dest
   norm_src="$(normalize_ref "$SRC" src "$FORMAT")"
   norm_dest="$(normalize_ref "$DEST" dest "$FORMAT")"
 
+  if $ALL_ARCH; then
+    case "$norm_dest" in
+      docker-archive:*|docker-daemon:*|dir:*)
+        if $EXPLICIT_ALL; then
+          die "目标传输格式（${norm_dest%%:*}:）不支持多架构 --all；导出多架构本地包请用 --format oci，或指定 --arch / --no-all"
+        fi
+        ALL_ARCH=false
+        AUTO_SINGLE_REASON="${norm_dest%%:*} 不支持多架构，已自动切换为单架构"
+        ;;
+    esac
+  fi
+
+  resolve_skopeo_policy ${EXTRA[@]+"${EXTRA[@]}"}
   local -a CMD=("$SKOPEO_BIN")
+  ((${#SKOPEO_POLICY_ARGS[@]} > 0)) && CMD+=("${SKOPEO_POLICY_ARGS[@]}")
   if [[ -n "$ARCH" ]]; then
     CMD+=(--override-os "$OS" --override-arch "$ARCH")
   fi
@@ -225,8 +300,15 @@ cmd_copy() {
   step "images copy"
   dim "  源  ：${norm_src}"
   dim "  目标：${norm_dest}"
-  $ALL_ARCH && dim "  架构：全部架构 (--all)"
-  [[ -n "$ARCH" ]] && dim "  架构：${OS}/${ARCH}"
+  if $ALL_ARCH; then
+    dim "  架构：全部架构 (--all)"
+  elif [[ -n "$ARCH" ]]; then
+    dim "  架构：${OS}/${ARCH}"
+  elif [[ -n "$AUTO_SINGLE_REASON" ]]; then
+    dim "  架构：当前主机单架构（${AUTO_SINGLE_REASON}）"
+  elif $NO_ALL; then
+    dim "  架构：当前主机单架构 (--no-all)"
+  fi
 
   if $DRY_RUN; then
     warn "演练模式，未实际执行："
@@ -271,7 +353,9 @@ cmd_sync() {
     DEST_CREDS="$(read_vault_registry_creds "$DEST")"
   fi
 
+  resolve_skopeo_policy ${PASS[@]+"${PASS[@]}"}
   local -a CMD=("$SKOPEO_BIN")
+  ((${#SKOPEO_POLICY_ARGS[@]} > 0)) && CMD+=("${SKOPEO_POLICY_ARGS[@]}")
   [[ -n "$ARCH" ]] && CMD+=(--override-os "$OS" --override-arch "$ARCH")
   CMD+=(sync)
   $ALL_ARCH && CMD+=(--all)
@@ -353,7 +437,9 @@ cmd_load() {
     TAR_PATH="/tmp/kt-images-${KT_RUN_ID}-${safe_name}.tar"
     CLEANUP_TMP="$TAR_PATH"
 
+    resolve_skopeo_policy
     local -a PULL_CMD=("$SKOPEO_BIN")
+    ((${#SKOPEO_POLICY_ARGS[@]} > 0)) && PULL_CMD+=("${SKOPEO_POLICY_ARGS[@]}")
     [[ -n "$ARCH" ]] && PULL_CMD+=(--override-os "$OS" --override-arch "$ARCH")
     PULL_CMD+=(copy)
     $ALL_ARCH && PULL_CMD+=(--all)
@@ -387,7 +473,8 @@ cmd_load() {
       step "按架构 ${OS}/${ARCH} 预提取镜像包"
       dim "  ${norm_src} -> docker-archive:${extracted}"
       if ! $DRY_RUN; then
-        "${SKOPEO_BIN}" --override-os "$OS" --override-arch "$ARCH" copy "$norm_src" "docker-archive:${extracted}" \
+        resolve_skopeo_policy
+        "${SKOPEO_BIN}" ${SKOPEO_POLICY_ARGS[@]+"${SKOPEO_POLICY_ARGS[@]}"} --override-os "$OS" --override-arch "$ARCH" copy "$norm_src" "docker-archive:${extracted}" \
           || die "按架构 ${OS}/${ARCH} 提取失败（请确认 tar 中包含该架构，或追加 --no-extract-arch 直接分发原包）"
       fi
       TAR_PATH="$extracted"
@@ -547,10 +634,12 @@ case "$SUB" in
   raw)
     shift
     require_skopeo
-    exec "${SKOPEO_BIN}" "$@"
+    resolve_skopeo_policy "$@"
+    exec "${SKOPEO_BIN}" ${SKOPEO_POLICY_ARGS[@]+"${SKOPEO_POLICY_ARGS[@]}"} "$@"
     ;;
   *)
     require_skopeo
-    exec "${SKOPEO_BIN}" "$@"
+    resolve_skopeo_policy "$@"
+    exec "${SKOPEO_BIN}" ${SKOPEO_POLICY_ARGS[@]+"${SKOPEO_POLICY_ARGS[@]}"} "$@"
     ;;
 esac

@@ -60,6 +60,7 @@ usage_main() {
   vault <子命令>       登录台账：init / edit / view / status / check / rekey
   backup <子命令>      备份：list / show / restore
   images <子命令>      镜像管理（基于 skopeo）：copy / load（支持远程主机与多架构）/ sync / 原生透传
+  disk <子命令>        磁盘盘点与初始化：ls / init（安全预检、自动备份 fstab、格式化挂载）
   ping                 登录凭据快速验证
   syntax               仅校验 playbook 语法
   help [命令]          帮助
@@ -273,7 +274,7 @@ usage_cmd() {
     report)  usage_report ;;
     ping)    usage_ping ;;
     syntax)  usage_syntax ;;
-    exec|cp|fetch|sync|vault|backup|images)
+    exec|cp|fetch|sync|vault|backup|images|disk)
       # 由各子命令脚本自己维护，不在这里抄第二份
       exec bash "${KT_ROOT}/lib/cmd-${1}.sh" -h
       ;;
