@@ -8,3 +8,10 @@ images_insecure: true                    # 默认跳过自签/HTTP 仓库 TLS �
 images_default_os: linux                 # 指定 --arch 时默认搭配的 OS
 images_containerd_namespace: k8s.io      # containerd 导入默认命名空间
 images_remote_tmp_dir: /tmp/kt-images    # 远程 load 时在节点存放临时 tar 的目录
+
+# ---- [镜像拷贝与加载扩展参数] ----
+images_copy_all: true                    # ./kt images copy 默认开启多架构 (--all)
+images_copy_concurrency: 4               # 批量清单拷贝并发数
+images_load_mode: auto                   # auto（优先临时 OCI Registry 直拉，不通自动降级 tar）/ registry / tar
+images_registry_listen: ""               # 临时 OCI Registry 监听地址（空=自动探测控制机可达 IP）
+images_registry_port_range: "18500-18599" # 临时 OCI Registry 端口范围

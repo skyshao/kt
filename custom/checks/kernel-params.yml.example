@@ -1,0 +1,29 @@
+# ============================================================================
+# 示例：自定义检查项（把文件名后缀 .example 去掉即可自动生效）
+# 生效后会自动加入 ./kt list / ./kt check，并合并进同一次 SSH 探针执行。
+# ============================================================================
+name: kernel-params
+title: 内核与网络参数
+summary: 检查 IPv4 转发、网桥过滤与 Swap 状态
+default: true
+scope: all
+probe:
+  format: kv
+  cmd: |
+    echo "ip_forward=$(sysctl -n net.ipv4.ip_forward 2>/dev/null || echo 0)"
+    echo "swap_kb=$(awk '/SwapTotal/{print $2}' /proc/meminfo 2>/dev/null || echo 0)"
+rules:
+  - item: IPv4 转发
+    field: ip_forward
+    op: eq
+    expect: "1"
+    fail_level: warn
+    detail_ok: "net.ipv4.ip_forward={{ .ip_forward }}"
+    detail_fail: "net.ipv4.ip_forward={{ .ip_forward }}，建议设为 1"
+  - item: Swap 状态
+    field: swap_kb
+    op: eq
+    expect: "0"
+    fail_level: warn
+    detail_ok: "Swap 已关闭 (0 KB)"
+    detail_fail: "Swap 未关闭 ({{ .swap_kb }} KB)"

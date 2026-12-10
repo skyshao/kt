@@ -8,10 +8,13 @@
 - **`vault`**：加密登录台账管理（三层凭据优先级：主机 > 组 > 默认），口令仅存进程内存不落盘。
 - **`exec`**：批量执行命令（内置高危命令护栏）。
 - **`cp` / `fetch`**：批量分发 / 收集文件。
-- **`sync`**：批量目录同步（支持从集群内主机、外部服务器或控制机本机同步目录到所有目标节点；默认自动提权、自动排除源主机，针对模型权重等大文件提供 `rsync` 断点续传、SSH 保活、磁盘空间预检、限速重试与 `--bg` 后台运行）。
-- **`images`**：镜像管理（后台基于 `skopeo`）：仓库间拷贝（默认多架构）、tar 推仓库、多架构 `--all` / 指定架构 `--arch`、批量 `load` 镜像 tar 至指定主机，以及全部 `skopeo` 原生命令透传。
+- **`sync`**：自适应批量目录同步（默认 `tree` 节点间树形扩散，零中转落盘、SHA-256 增量校验与断点续传；东西向不可达的节点自动按单机粒度降级为控制机 `stream` 流式中转或 `hub` 缓存）。
+- **`images`**：镜像管理：仓库间拷贝（默认多架构 `--all`，支持 `--from-file` 清单并发）、`load` 批量导入（`--load-mode auto` 优先启动内置临时只读 OCI v2 Registry 按层直拉，不可达或 Docker 环境自动降级 tar 导入），以及全部 `skopeo` 原生命令透传。
 - **`disk`**：磁盘盘点与安全初始化（`ls` / `init`）：只读识别系统盘与可初始化裸盘；`init` 强制显式指定 `-g`，严格拒绝系统盘与已有文件系统/分区的非空盘，改前自动备份 `/etc/fstab` 并写入 UUID 持久化挂载（默认 `xfs`、`defaults,nofail`）。
-- **`ping` / `doctor` / `backup`**：凭据快速验证、控制机环境自检、配置改前自动备份与一键回滚。
+- **`run` / 自定义 YAML 扩展**：通过 `custom/checks/*.yml` 自定义检查项（自动并入 `./kt check` 单次采集）及 `custom/tasks/*.yml` 自定义批量任务（`./kt run` 执行，改前自动备份与高危护栏）。
+- **`ping` / `doctor` / `backup`**：凭据快速验证、控制机环境与 YAML Schema 自检、配置改前自动备份与一键回滚。
+
+> **v0.4.0 原生单二进制引擎**：当控制机存在 `bin/kt` 或 `dist/kt-linux-<arch>` 时，`./kt` 自动切换为静态 Go 引擎（**控制机无需 Python / ansible-core / sshpass**，100% 双向兼容 `$ANSIBLE_VAULT;1.1;AES256` 加密密码本）。如需临时切回旧版引擎，可设置 `KT_BACKEND=ansible`。
 
 ### 2. 核心前置模块（检查与落盘分离）
 
@@ -40,9 +43,11 @@ vim inventory/hosts.yml     # 填写主机名与 ansible_host
 ./kt exec -g 'all:!node2' -a 'ss -lntp'
 ./kt cp ./local.conf /etc/foo.conf -g k8s_master -b
 ./kt fetch /etc/containerd/config.toml -g all -b
-./kt sync master1:/data/models/qwen-72b --temp-dir /data/kt-cache -f 3 --bwlimit 200M --bg
+./kt sync master1:/data/models/qwen-72b -f 3                # 默认 tree 树形扩散（不通自动降级 stream）
+./kt sync ./models /data/models --transport stream -f 5      # 显式指定控制机流式中转
 
-# 2) 只读检查（不改动节点，生成报告到 reports/）
+# 2) 只读检查（不改动节点，生成报告到 reports/；自动加载 custom/checks/*.yml）
+./kt list --long
 ./kt check
 ./kt check time,ports -g k8s_master
 ./kt check --strict         # 有阻塞项直接非 0 退出
@@ -56,17 +61,20 @@ vim inventory/hosts.yml     # 填写主机名与 ansible_host
 
 # 4) 镜像拷贝与批量 load（copy 默认多架构，也支持 --arch 指定单架构或 --no-all）
 ./kt images copy docker://src/app:v1 docker://harbor.local/proj/app:v1 --insecure --use-vault-creds
+./kt images copy --from-file images.txt --dest-prefix docker://harbor.local/proj -c 4 --use-vault-creds
 ./kt images copy ./app.tar docker://harbor.local/proj/app:v1 --arch arm64 --insecure
-./kt images load ./k8s-images.tar -g k8s_worker --all
-./kt images load ./multi-arch.tar -g 'k8s_worker:&arm-*' --arch arm64
+./kt images load ./k8s-images.tar -g k8s_worker --all      # 优先临时 OCI Registry 直拉，不通自动降级 tar
+./kt images load ./multi-arch.tar -g 'k8s_worker:&arm-*' --arch arm64 --load-mode tar
 ./kt images inspect docker://nginx:1.25 --override-arch arm64   # 原生透传
 
 # 5) 磁盘盘点与初始化（默认 xfs + defaults,nofail，遇到非空盘严格拒绝）
 ./kt disk ls -g all
 ./kt disk init vdd /qingstor -g k8s_worker --dry-run
-./kt disk init vdd -g k8s_worker
+./kt disk init vdd -g k8s_worker --yes
 
-# 6) 查看与回滚备份
+# 6) 自定义批量任务与备份回滚
+./kt run --list
+./kt run tune-sysctl -g k8s_worker --dry-run --diff
 ./kt backup list
 ./kt backup show time
 ./kt backup restore time <run_id> --yes
@@ -87,8 +95,15 @@ group_vars/all/
 ├── 10-time.yml                 # 时区、NTP 模式（external/local）、上游与网段
 ├── 20-runtime.yml              # containerd 版本模板映射、certs.d、docker daemon.json 参数
 ├── 30-ports.yml                # TCP/UDP 端口清单、白名单、NodePort 范围
-├── 40-images.yml               # ./kt images 默认配置（TLS 校验、默认 OS、containerd 命名空间等）
+├── 40-images.yml               # ./kt images 默认配置（多架构、并发、临时 Registry、命名空间等）
+├── 50-sync.yml                 # ./kt sync 默认配置（传输模式、并发、重试、限速、排除列表等）
+├── 60-disk.yml                 # ./kt disk 默认配置（挂载点、文件系统、挂载选项、保护目录）
+├── 70-exec.yml                 # ./kt exec/cp/fetch 默认配置（并发、超时、自定义高危命令正则）
 └── vault.yml                   # 加密登录台账（./kt vault edit，不入库）
+
+custom/
+├── checks/*.yml                # 自定义只读检查项（自动并入 ./kt list 与 ./kt check）
+└── tasks/*.yml                 # 自定义批量任务（通过 ./kt run <任务名> 执行）
 ```
 
 ### containerd 版本模板映射说明
@@ -107,18 +122,22 @@ runtime_containerd_templates:
 
 ---
 
-## 环境与依赖要求
+## 构建与环境要求
 
-### 控制机
-- **必需**：Linux（Bash）、**Python 3.9+**（`ansible-core 2.15` 自身的硬要求，3.6/3.7/3.8 装不上；含 `PyYAML`，`python3 -c 'import yaml'` 可用）、`ansible-core >= 2.15`、OpenSSH 客户端（`ssh`）、基础归档工具（`tar` / `realpath`）；不需要额外安装 Ansible Collection。
-- **装法**：`python3 -m pip install 'ansible-core>=2.15,<2.19'`。**`yum install ansible-core` 在国产化系统上通常报 `No match for argument`** —— 那是 RHEL 8+/EPEL 的拆分包名，麒麟 / 统信自建源里没有；源里的 `ansible` 若存在也是 2.9，不支持本工具全量使用的 `ansible.builtin.*` 写法，装了也跑不了。控制机 Python 只有 3.7 及以下时，换一台 Ubuntu 22.04 / openEuler 22.03 / Rocky 9 当控制机，比在国产化系统上凑 Python 省事。详见 `docs/04` §6.10。
+### 构建静态二进制（开发机）
+```bash
+./scripts/build.sh --install-bin   # 生成 dist/kt-linux-{amd64,arm64} 并安装本机 bin/kt
+# 或使用 Makefile：
+make test && make build-all
+```
+
+### 控制机（Go 原生引擎，默认模式）
+- **必需**：仅需将对应架构静态二进制放入 `bin/kt`（或直接单独运行 `kt-linux-amd64` / `kt-linux-arm64`），**无需 Python、ansible-core 或 sshpass**，开箱兼容麒麟 / 统信 / openEuler / Rocky / Ubuntu 等任意控制机。
 - **按场景可选**：
-  - `sshpass`：台账中配置了**口令登录**时必需；仅使用私钥登录且 `vault_default_password` 留空时可不装。
-  - `rsync`：使用 `./kt sync` 时推荐在控制机与节点安装，以启用大文件断点续传与增量同步；缺失时 `--engine auto` 会自动降级为 `tar` 流式传输。
-  - `skopeo`：使用 `./kt images` 的 `copy`、`sync`、原生命令透传、从仓库 `load` 或按 `--arch` 预裁剪时必需；仅执行纯本地 tar 包直传 `load` 时可不装。支持随包放到 `bin/skopeo`（或通过 `KT_SKOPEO_BIN` 指定）免安装使用，也可通过系统包管理器安装。
-  - `git`：仅 `./kt doctor` 检查仓库版本与分支状态时使用，未安装不影响核心功能。
-- 脚本保持 LF 行尾。Windows 仅用于编辑，不支持直接运行。
+  - `skopeo`：使用 `./kt images copy` / `sync` / 原生命令透传时必需；支持放入 `bin/skopeo`（或通过 `KT_SKOPEO_BIN` 指定）。
+- **紧急回退旧版 Ansible 引擎**：设置 `KT_BACKEND=ansible ./kt ...`（此时控制机需按旧要求准备 `Python 3.9+`、`ansible-core >= 2.15` 及 `sshpass`）。
 
 ### 目标节点（被管主机）
-- 需要 `python3`（默认 `/usr/bin/python3`），不需要安装 `ansible`、`sshpass` 或 `skopeo`。
-- 仅使用 `./kt images load` 导入镜像时，目标节点需要有 `containerd`（`ctr`）或 `docker`。
+- 控制面核心检查与配置落盘（`ping`/`exec`/`cp`/`fetch`/`check`/`apply`/`disk`/`backup`/`run`）均走原生 SSH/SFTP 与 POSIX Shell，**目标节点无需安装 `python3`、`ansible`、`sshpass` 或 `skopeo`**。
+- 使用 `./kt sync` 的 `tree` 树形高速扩散时，源与目标节点需有 `python3`（缺失时自动降级为控制机 `stream` 流式传输）。
+- 使用 `./kt images load` 导入镜像时，目标节点需要有 `containerd`（`ctr`）或 `docker`。

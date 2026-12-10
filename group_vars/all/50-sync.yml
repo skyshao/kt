@@ -1,0 +1,20 @@
+---
+# ============================================================================
+# 50-sync.yml —— 批量目录同步（./kt sync）默认配置
+# 命令行参数优先级高于本文件。
+# ============================================================================
+
+# auto（优先节点间 tree/p2p 扩散，东西向不通自动降级 stream/hub）/ tree / p2p / stream / hub
+sync_transport: auto
+sync_engine: auto                        # auto / rsync / tar
+sync_forks: 3                            # 目标节点并发数
+sync_retries: 3                          # 单节点失败自动重试次数
+sync_bwlimit: ""                         # 单连接限速，如 200M（空=不限速）
+sync_temp_dir: ""                        # hub 模式控制机中转目录（空=/tmp/kt-sync-<run_id>）
+sync_keep_temp: false                    # 完成后是否保留中转缓存
+sync_compress: false                     # 是否开启传输压缩（大模型权重建议 false）
+sync_delete: false                       # 镜像删除模式（删除目标多余文件）
+sync_backup: false                       # 覆盖前是否在目标保留 .bak.<run_id>
+sync_space_margin_pct: 5                 # 空间预检额外预留百分比
+sync_probe_timeout_sec: 2                # 节点间东西向可达性探测超时（秒）
+sync_excludes: []                        # 默认排除模式列表，如 ["*.log", "*.tmp"]

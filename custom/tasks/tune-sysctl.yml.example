@@ -1,0 +1,21 @@
+# ============================================================================
+# 示例：自定义批量任务（把文件名后缀 .example 去掉后执行 ./kt run tune-sysctl）
+# 支持变量覆盖（-e key=val）、改前自动备份、--dry-run 与 --diff。
+# ============================================================================
+name: tune-sysctl
+title: 批量配置内核转发参数
+summary: 写入 /etc/sysctl.d/99-kt-custom.conf 并生效（改前自动备份）
+become: true
+backup_files:
+  - /etc/sysctl.d/99-kt-custom.conf
+steps:
+  - name: 写入 sysctl 参数
+    action: lineinfile
+    dest: /etc/sysctl.d/99-kt-custom.conf
+    regexp: '^net\.ipv4\.ip_forward\s*='
+    line: "net.ipv4.ip_forward = 1"
+    mode: "0644"
+  - name: 重新加载 sysctl
+    action: shell
+    when: changed
+    cmd: "sysctl --system >/dev/null"

@@ -14,6 +14,10 @@ group_vars/all_vault.yml
 logs/*
 reports/*
 backup/*
+dist/
+bin/kt
+bin/kt-*
+bin/kt.exe
 .facts/
 collections/
 *.retry

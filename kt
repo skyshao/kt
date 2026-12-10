@@ -13,6 +13,33 @@
 # ============================================================================
 set -Eeuo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")"
+
+# ---------------------------------------------------------------- 原生单二进制优先调度
+# 当存在编译好的 Go 原生二进制（且未显式指定 KT_BACKEND=ansible）时直接 exec 接管，
+# 消除控制机 Python / ansible-core / sshpass 启动开销；不存在时无缝回退旧版 Bash+Ansible。
+if [[ "${KT_BACKEND:-auto}" != "ansible" ]]; then
+  _kt_go=""
+  if [[ -n "${KT_GO_BIN:-}" && -x "${KT_GO_BIN}" ]]; then
+    _kt_go="${KT_GO_BIN}"
+  elif [[ -x "./bin/kt" ]]; then
+    _kt_go="./bin/kt"
+  else
+    _os="$(uname -s 2>/dev/null | tr '[:upper:]' '[:lower:]')"
+    _arch="$(uname -m 2>/dev/null)"
+    case "${_arch}" in
+      x86_64|amd64)   _arch="amd64" ;;
+      aarch64|arm64)  _arch="arm64" ;;
+    esac
+    if [[ -n "${_os}" && -n "${_arch}" && -x "./dist/kt-${_os}-${_arch}" ]]; then
+      _kt_go="./dist/kt-${_os}-${_arch}"
+    fi
+  fi
+  if [[ -n "${_kt_go}" ]]; then
+    export KT_ROOT="$PWD"
+    exec "${_kt_go}" "$@"
+  fi
+fi
+
 source ./lib/common.sh
 source ./lib/usage.sh
 

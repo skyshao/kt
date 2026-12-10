@@ -19,6 +19,10 @@ kt                  text eol=lf
 *.yaml              text eol=lf
 *.md                text eol=lf
 *.txt               text eol=lf
+*.go                text eol=lf
+go.mod              text eol=lf
+go.sum              text eol=lf
+Makefile            text eol=lf
 
 # 万一以后加了 Windows 侧脚本，单独放行
 *.bat               text eol=crlf

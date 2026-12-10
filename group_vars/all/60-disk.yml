@@ -1,0 +1,27 @@
+---
+# ============================================================================
+# 60-disk.yml —— 磁盘盘点与安全初始化（./kt disk）默认配置
+# 命令行参数优先级高于本文件。
+# ============================================================================
+
+disk_mount_dir: /data                    # 未传挂载点时的默认挂载目录
+disk_fs: xfs                             # 默认文件系统：xfs / ext4
+disk_mount_opts: "defaults,nofail"       # 写入 /etc/fstab 的默认挂载选项
+disk_allow_nonempty: false               # 挂载点非空时是否允许挂载（默认严格拒绝）
+disk_protected_mount_dirs:               # 禁止作为磁盘挂载点的系统关键目录
+  - /
+  - /bin
+  - /boot
+  - /boot/efi
+  - /dev
+  - /etc
+  - /lib
+  - /lib64
+  - /proc
+  - /root
+  - /run
+  - /sbin
+  - /sys
+  - /tmp
+  - /usr
+  - /var
