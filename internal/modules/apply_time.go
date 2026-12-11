@@ -22,7 +22,7 @@ type ApplyHostOutcome struct {
 	Report  HostReport
 }
 
-// RenderChronyConf renders chrony.conf matching roles/time/templates/chrony.conf.j2.
+// RenderChronyConf renders chrony.conf for the node.
 func RenderChronyConf(h config.Host, cfg *config.Config, inv *config.Inventory, runID string) string {
 	srvHost, srvIP := ResolveLocalNTPServer(h, inv)
 	isServer := isNTPServer(h, srvHost)
@@ -59,7 +59,7 @@ func RenderChronyConf(h config.Host, cfg *config.Config, inv *config.Inventory, 
 	return sb.String()
 }
 
-// RenderNTPConf renders ntp.conf matching roles/time/templates/ntp.conf.j2.
+// RenderNTPConf renders ntp.conf for the node.
 func RenderNTPConf(h config.Host, cfg *config.Config, inv *config.Inventory, runID string) string {
 	srvHost, srvIP := ResolveLocalNTPServer(h, inv)
 	isServer := isNTPServer(h, srvHost)
@@ -98,7 +98,7 @@ func RenderNTPConf(h config.Host, cfg *config.Config, inv *config.Inventory, run
 	return sb.String()
 }
 
-// RenderTimesyncdConf renders timesyncd.conf matching roles/time/templates/timesyncd.conf.j2.
+// RenderTimesyncdConf renders timesyncd.conf for the node.
 func RenderTimesyncdConf(h config.Host, cfg *config.Config, inv *config.Inventory, runID string) string {
 	_, srvIP := ResolveLocalNTPServer(h, inv)
 	var sb strings.Builder
@@ -159,7 +159,7 @@ func RunApplyTime(
 	if forks <= 0 {
 		forks = cfg.ExecDefaultForks
 	}
-	timeScript, err := LoadScript(rootDir, "roles/time/files/time_probe.sh", "time_probe.sh")
+	timeScript, err := LoadScript("time_probe.sh")
 	if err != nil {
 		return nil, err
 	}

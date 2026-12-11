@@ -3,20 +3,13 @@ package modules
 
 import (
 	"embed"
-	"os"
-	"path/filepath"
 )
 
 //go:embed scripts/*.sh
 var embeddedScripts embed.FS
 
-// LoadScript loads a shell script from the workspace if present, falling back to the embedded copy.
-func LoadScript(rootDir, relPath, embeddedName string) (string, error) {
-	if rootDir != "" && relPath != "" {
-		if b, err := os.ReadFile(filepath.Join(rootDir, filepath.FromSlash(relPath))); err == nil {
-			return string(b), nil
-		}
-	}
+// LoadScript loads an embedded probe or operational shell script by name.
+func LoadScript(embeddedName string) (string, error) {
 	b, err := embeddedScripts.ReadFile("scripts/" + embeddedName)
 	if err != nil {
 		return "", err

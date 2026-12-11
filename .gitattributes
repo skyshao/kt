@@ -11,10 +11,9 @@
 
 * text=auto eol=lf
 
-# 必须在 Linux 上执行的脚本：一律 LF
+# 必须在 Linux 上执行的脚本与源码：一律 LF
 kt                  text eol=lf
 *.sh                text eol=lf
-*.j2                text eol=lf
 *.yml               text eol=lf
 *.yaml              text eol=lf
 *.md                text eol=lf

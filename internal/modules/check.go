@@ -110,15 +110,15 @@ func RunCheck(
 		hasMod[m] = true
 	}
 
-	timeScript, err := LoadScript(rootDir, "roles/time/files/time_probe.sh", "time_probe.sh")
+	timeScript, err := LoadScript("time_probe.sh")
 	if err != nil {
 		return nil, err
 	}
-	runtimeScript, err := LoadScript(rootDir, "roles/runtime/files/runtime_probe.sh", "runtime_probe.sh")
+	runtimeScript, err := LoadScript("runtime_probe.sh")
 	if err != nil {
 		return nil, err
 	}
-	portsScript, err := LoadScript(rootDir, "roles/ports/files/ports_probe.sh", "ports_probe.sh")
+	portsScript, err := LoadScript("ports_probe.sh")
 	if err != nil {
 		return nil, err
 	}

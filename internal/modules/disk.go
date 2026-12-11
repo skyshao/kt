@@ -38,7 +38,7 @@ var diskStateRe = regexp.MustCompile(`(?m)^KT_DISK_STATE=([A-Z_]+)$`)
 
 // RunDiskLS executes disk_ls.sh across targets concurrently.
 func RunDiskLS(ctx context.Context, pool *sshpool.Pool, targets []sshpool.Target, rootDir string, forks int) ([]DiskHostOutcome, error) {
-	script, err := LoadScript(rootDir, "lib/disk/disk_ls.sh", "disk_ls.sh")
+	script, err := LoadScript("disk_ls.sh")
 	if err != nil {
 		return nil, err
 	}
@@ -69,7 +69,7 @@ func RunDiskLS(ctx context.Context, pool *sshpool.Pool, targets []sshpool.Target
 	return outcomes, firstErr
 }
 
-// ValidateDiskInitOpts performs local safety validation matching 60-disk.yml and cmd-disk.sh.
+// ValidateDiskInitOpts performs local safety validation matching 60-disk.yml.
 func ValidateDiskInitOpts(opts *DiskInitOpts, cfg *config.Config) error {
 	if opts.Device == "" {
 		return fmt.Errorf("未指定块设备")
@@ -112,7 +112,7 @@ func RunDiskInit(ctx context.Context, pool *sshpool.Pool, targets []sshpool.Targ
 	if err := ValidateDiskInitOpts(&opts, cfg); err != nil {
 		return nil, err
 	}
-	script, err := LoadScript(rootDir, "lib/disk/disk_init.sh", "disk_init.sh")
+	script, err := LoadScript("disk_init.sh")
 	if err != nil {
 		return nil, err
 	}

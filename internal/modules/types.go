@@ -66,7 +66,7 @@ type ModuleMeta struct {
 	Custom  bool
 }
 
-// BuiltinModules returns metadata for built-in modules matching modules/registry.yml.
+// BuiltinModules returns metadata for built-in check and apply modules.
 func BuiltinModules() []ModuleMeta {
 	return []ModuleMeta{
 		{

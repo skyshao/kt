@@ -90,7 +90,7 @@ func ResolveSkopeo(rootDir string) (string, error) {
 	return "", fmt.Errorf("控制机未找到 skopeo（请将静态 skopeo 放入 %s 或安装系统 skopeo）", localBin)
 }
 
-// ResolveSkopeoPolicy returns policy flags matching lib/cmd-images.sh resolve_skopeo_policy.
+// ResolveSkopeoPolicy returns skopeo policy flags when no explicit policy is configured.
 func ResolveSkopeoPolicy(rootDir string, extra []string) ([]string, error) {
 	for _, a := range extra {
 		if a == "--policy" || strings.HasPrefix(a, "--policy=") || a == "--insecure-policy" {
@@ -110,10 +110,6 @@ func ResolveSkopeoPolicy(rootDir string, extra []string) ([]string, error) {
 	}
 	if _, err := os.Stat("/etc/containers/policy.json"); err == nil {
 		return nil, nil
-	}
-	bundled := filepath.Join(rootDir, "lib", "skopeo-policy.json")
-	if _, err := os.Stat(bundled); err == nil {
-		return []string{"--policy", bundled}, nil
 	}
 	return []string{"--insecure-policy"}, nil
 }

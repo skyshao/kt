@@ -17,7 +17,7 @@ import (
 	"kt/internal/vault"
 )
 
-// RenderContainerdV1 renders containerd 1.x config.toml matching roles/runtime/templates/containerd-v1.toml.j2.
+// RenderContainerdV1 renders containerd 1.x config.toml.
 func RenderContainerdV1(cfg *config.Config, runID string) string {
 	root := cfg.RuntimeContainerdRoot
 	if root == "" {
@@ -67,7 +67,7 @@ state = %q
 `, runID, root, state, sandbox, sysCgroup, certs)
 }
 
-// RenderContainerdV2 renders containerd 2.x config.toml matching roles/runtime/templates/containerd-v2.toml.j2.
+// RenderContainerdV2 renders containerd 2.x config.toml.
 func RenderContainerdV2(cfg *config.Config, runID string) string {
 	root := cfg.RuntimeContainerdRoot
 	if root == "" {
@@ -119,7 +119,7 @@ state = %q
 `, runID, root, state, sandbox, certs, sysCgroup)
 }
 
-// RenderHostsTOML renders <certs_dir>/<host>/hosts.toml matching roles/runtime/templates/hosts.toml.j2.
+// RenderHostsTOML renders <certs_dir>/<host>/hosts.toml.
 func RenderHostsTOML(reg EffectiveRegistry, certsDir, runID string) string {
 	if certsDir == "" {
 		certsDir = "/etc/containerd/certs.d"
@@ -306,7 +306,7 @@ func RunApplyRuntime(
 	if forks <= 0 {
 		forks = cfg.ExecDefaultForks
 	}
-	runtimeScript, err := LoadScript(rootDir, "roles/runtime/files/runtime_probe.sh", "runtime_probe.sh")
+	runtimeScript, err := LoadScript("runtime_probe.sh")
 	if err != nil {
 		return nil, err
 	}
