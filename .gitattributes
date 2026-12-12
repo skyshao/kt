@@ -29,6 +29,7 @@ Makefile            text eol=lf
 *.ps1               text eol=crlf
 
 # 二进制
+dist/kt-linux-*     binary
 *.png               binary
 *.jpg               binary
 *.gif               binary

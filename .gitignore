@@ -12,7 +12,9 @@ group_vars/all/vault.yml
 logs/*
 reports/*
 backup/*
-dist/
+dist/*
+!dist/kt-linux-*
+!dist/SHA256SUMS.txt
 bin/kt
 bin/kt-*
 bin/kt.exe

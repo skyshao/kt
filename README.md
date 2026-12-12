@@ -124,12 +124,17 @@ make test && make build-all
 ```
 
 ### 无 Go 环境的 Linux 控制机部署
-直接将预编译的静态二进制 `dist/kt-linux-amd64`（ARM64 节点使用 `dist/kt-linux-arm64`）复制到目标控制机的 `bin/kt` 并赋权即可：
+仓库的 `dist/` 目录已直接附带预编译静态二进制（`dist/kt-linux-amd64`、`dist/kt-linux-arm64`），新环境克隆或打包下载后即可开箱运行：
+```bash
+# git clone 后直接初始化（若通过浏览器下载 ZIP 失权，先执行 chmod +x kt dist/kt-linux-*）
+./kt version
+./kt init
+```
+如需使用独立的 `./bin/kt` 覆盖仓库内置二进制，也可复制并赋权：
 ```bash
 mkdir -p bin
-cp kt-linux-amd64 bin/kt
+cp dist/kt-linux-amd64 bin/kt
 chmod +x bin/kt
-./kt version
 ```
 
 ### 控制机与目标节点要求

@@ -15,10 +15,12 @@ esac
 _kt_go=""
 if [[ -n "${KT_GO_BIN:-}" && -x "${KT_GO_BIN}" ]]; then
   _kt_go="${KT_GO_BIN}"
-elif [[ -x "./bin/kt" ]]; then
-  _kt_go="./bin/kt"
-elif [[ -n "${_os}" && -n "${_arch}" && -x "./dist/kt-${_os}-${_arch}" ]]; then
-  _kt_go="./dist/kt-${_os}-${_arch}"
+elif [[ -f "./bin/kt" ]]; then
+  [[ -x "./bin/kt" ]] || chmod +x "./bin/kt" 2>/dev/null || true
+  [[ -x "./bin/kt" ]] && _kt_go="./bin/kt"
+elif [[ -n "${_os}" && -n "${_arch}" && -f "./dist/kt-${_os}-${_arch}" ]]; then
+  [[ -x "./dist/kt-${_os}-${_arch}" ]] || chmod +x "./dist/kt-${_os}-${_arch}" 2>/dev/null || true
+  [[ -x "./dist/kt-${_os}-${_arch}" ]] && _kt_go="./dist/kt-${_os}-${_arch}"
 fi
 
 if [[ -n "${_kt_go}" ]]; then
