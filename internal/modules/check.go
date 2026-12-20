@@ -122,6 +122,10 @@ func RunCheck(
 	if err != nil {
 		return nil, err
 	}
+	lbScript, err := LoadScript("lb_probe.sh")
+	if err != nil {
+		return nil, err
+	}
 
 	effRegs := ResolveEffectiveRegistries(cfg, ledger)
 
@@ -141,7 +145,7 @@ func RunCheck(
 			Addr: t.Addr,
 		}
 
-		script := buildCompositeProbeScript(h, inv, cfg, effRegs, hasMod, customChecks, timeScript, runtimeScript, portsScript)
+		script := buildCompositeProbeScript(h, inv, cfg, effRegs, hasMod, customChecks, timeScript, runtimeScript, portsScript, lbScript)
 		res, execErr := pool.Exec(ctx, t, script, sshpool.ExecOpts{
 			Become:  true,
 			Shell:   "/bin/bash",
@@ -192,6 +196,18 @@ func RunCheck(
 			reports[i].Err = r.Err
 		}
 	}
+	if hasMod["lb"] {
+		clusterHeld := collectClusterHeldVIPs(reports)
+		for i := range reports {
+			if reports[i].Err != nil {
+				continue
+			}
+			h := hostByName[reports[i].Name]
+			findings, lbi := EvaluateLB(h, reports[i].Sections["lb"], cfg, inv, clusterHeld)
+			reports[i].Findings = append(reports[i].Findings, findings...)
+			reports[i].LBInfo = lbi
+		}
+	}
 	return reports, nil
 }
 
@@ -202,7 +218,7 @@ func buildCompositeProbeScript(
 	effRegs []EffectiveRegistry,
 	hasMod map[string]bool,
 	customChecks []CustomProbeSpec,
-	timeScript, runtimeScript, portsScript string,
+	timeScript, runtimeScript, portsScript, lbScript string,
 ) string {
 	var sb strings.Builder
 	sb.WriteString("set +e\n")
@@ -241,6 +257,13 @@ func buildCompositeProbeScript(
 		sb.WriteString(fmt.Sprintf("export KT_PORTS_UDP=%s\n", sshpool.ShellQuote(strings.Join(udpPorts, " "))))
 		sb.WriteString(fmt.Sprintf("export KT_PORTS_ALLOW=%s\n", sshpool.ShellQuote(strings.Join(allow, " "))))
 		sb.WriteString(stripShebang(portsScript))
+		sb.WriteString("\n)\n")
+	}
+
+	if hasMod["lb"] {
+		sb.WriteString("printf '%s\\n' '" + sectionPrefix + "lb==='\n")
+		sb.WriteString("(\n")
+		sb.WriteString(buildLBProbeSnippet(h, cfg, lbScript))
 		sb.WriteString("\n)\n")
 	}
 

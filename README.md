@@ -23,6 +23,7 @@
 | `time` | ✓ | ✓ | `group_vars/all/10-time.yml` | 时区与时间同步，自动区分并独立配置 **chrony / ntpd / systemd-timesyncd** |
 | `runtime` | ✓ | ✓ | `group_vars/all/20-runtime.yml` | 容器运行时：**containerd 按主版本内置模板渲染**（`1.x -> v1`/`version=2`，`2.x -> v2`/`version=3` + `certs.d`）与 **docker**（`daemon.json` 安全合并） |
 | `ports` | ✓ | — | `group_vars/all/30-ports.yml` | K8s TCP/UDP 端口占用（支持白名单与进程名）、NodePort 与本地端口范围冲突、防火墙状态 |
+| `lb` | ✓ | ✓ | `group_vars/all/80-lb.yml` | 独立容器化 HAProxy + Keepalived 单播 VRRP 高可用 LB（默认 `16443`、支持 L4/L7 与多 VIP，`kt lb status/switch/uninstall`） |
 
 ---
 
@@ -70,7 +71,17 @@ vim inventory/hosts.yml     # 填写主机名与 ansible_host
 ./kt disk init vdd /qingstor -g k8s_worker --dry-run
 ./kt disk init vdd -g k8s_worker --yes
 
-# 6) 自定义批量任务与备份回滚
+# 6) 高可用负载均衡（脱离 K8s 容器化 HAProxy + Keepalived，默认复用 k8s_master、端口 16443）
+./kt images load ./lb-images.tar -g k8s_master --namespace kt-lb
+./kt check lb                                              # 前置检查（运行时/镜像/VIP 冲突/端口/网卡）
+./kt apply lb --dry-run --diff                             # 预览 haproxy.cfg / keepalived.conf / systemd unit
+./kt apply lb                                              # 预检后原子下发与热重载（KubeKey 填 VIP:16443）
+./kt lb status                                             # 查看 VIP 归属与后端健康状态
+./kt lb switch master1                                     # 维护前平滑切走 master1 上的 VIP
+./kt lb switch master1 --restore                           # 维护完成后恢复选举（nopreempt 不抢占）
+./kt lb uninstall --yes                                    # 卸载（加 --purge 连同 /etc/kt-lb 清理）
+
+# 7) 自定义批量任务与备份回滚
 ./kt run --list
 ./kt run tune-sysctl -g k8s_worker --dry-run --diff
 ./kt backup list
@@ -97,6 +108,7 @@ group_vars/all/
 ├── 50-sync.yml                 # ./kt sync 默认配置（传输模式、并发、重试、限速、排除列表等）
 ├── 60-disk.yml                 # ./kt disk 默认配置（挂载点、文件系统、挂载选项、保护目录）
 ├── 70-exec.yml                 # ./kt exec/cp/fetch 默认配置（并发、超时、自定义高危命令正则）
+├── 80-lb.yml                   # 独立容器化高可用 LB（HAProxy + Keepalived、VIP/多 VIP、L4/L7）
 └── vault.yml                   # 加密登录台账（./kt vault edit，不入库）
 
 custom/

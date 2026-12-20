@@ -11,6 +11,7 @@
 #   50-sync.yml         ./kt sync 默认配置（传输模式、并发、重试、排除列表等）
 #   60-disk.yml         ./kt disk 默认配置（挂载点、文件系统、保护目录等）
 #   70-exec.yml         ./kt exec/cp/fetch 默认配置（并发、超时、高危命令护栏）
+#   80-lb.yml           独立容器化高可用 LB（HAProxy + Keepalived 单播 VRRP）
 #   vault.yml           加密登录台账（./kt vault edit 修改，不入库）
 # ============================================================================
 

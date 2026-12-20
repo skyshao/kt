@@ -1,0 +1,115 @@
+---
+# ============================================================================
+# 80-lb.yml —— 独立容器化高可用负载均衡（HAProxy + Keepalived 单播 VRRP）
+#
+# 设计要点：
+#   - 脱离 K8s 独立运行：支持 containerd（ctr -n kt-lb + systemd）或 docker + systemd
+#   - 默认复用 k8s_master 3 节点共部署，K8s API Server 默认监听 16443（避免与 6443 冲突）
+#   - KubeKey 对接：controlPlaneEndpoint.address=<VIP>，port=16443
+#   - 默认单 VIP（lb_vip），也可通过 lb_vips 扩展多 VIP（管理 / 业务隔离）
+#   - 启用前先灌入离线镜像：./kt images load <tar> -g k8s_master --namespace kt-lb
+# ============================================================================
+
+# ---- [1. 基础开关与运行环境] ----
+lb_enabled: false                                         # true=启用 check lb / apply lb 校验与部署
+lb_group: k8s_master                                      # LB 集群节点组（默认复用 3 台 Master）
+lb_runtime: auto                                          # auto | containerd | docker
+lb_containerd_namespace: kt-lb                            # 独立 containerd 命名空间（与 k8s.io 隔离）
+lb_data_dir: /etc/kt-lb                                   # 远端配置与证书根目录
+lb_haproxy_image: "docker.io/library/haproxy:2.9-alpine"  # 完整镜像名（兼容 ctr / docker）
+lb_keepalived_image: "docker.io/osixia/keepalived:2.0.20" # 完整镜像名（绕过 entrypoint 直接启动）
+
+# ---- [2. VIP 与 VRRP 高可用（默认单 VIP，预留多 VIP）] ----
+lb_vip: ""                                                # 示例："10.50.1.250" 或 "10.50.1.250/24"
+lb_vip_prefix: 0                                          # 0=按 ansible_host 所在网卡自动探测前缀（兜底 24）
+lb_interface: ""                                          # 空=按 ansible_host 自动探测网卡名
+lb_vrid: 51                                               # virtual_router_id（1-255，同二层多集群勿冲突）
+lb_auth_pass: "ktlb2026"                                  # VRRP 认证口令（最多 8 位，无空白）
+
+# 多 VIP 扩展（可选）：同时配置 lb_vip 与 lb_vips 时，lb_vip 作为 primary 一并生效
+lb_vips: []
+# 示例（按需取消注释）：
+# lb_vips:
+#   - name: k8s
+#     address: 10.50.1.250
+#     prefix: 24
+#     interface: ""
+#     vrid: 51
+#     auth_pass: "ktlb2026"
+#   - name: biz
+#     address: 10.50.1.251
+#     prefix: 24
+#     interface: ""
+#     vrid: 52
+#     auth_pass: "ktbiz026"
+
+# ---- [3. 健康检查、优先级与高级参数] ----
+lb_stats_bind: "127.0.0.1"                                # HAProxy 内置健康与统计端口绑定地址
+lb_stats_port: 8404                                       # /healthz 与 /stats;csv 监听端口
+lb_base_priority: 120                                     # 第 1 个 LB 节点优先级（主机变量 lb_priority 可覆盖）
+lb_priority_step: 10                                      # 后续节点递减步长（120 / 110 / 100）
+lb_preempt: false                                         # false=nopreempt（推荐，避免恢复时二次抢占抖动）
+lb_check_weight: 0                                        # nopreempt 模式下必须为 0（故障直入 FAULT 立即切走）
+lb_check_interval_sec: 2                                  # vrrp_script 探测间隔（秒）
+lb_check_fall: 2                                          # 连续失败几次判定故障
+lb_check_rise: 2                                          # 连续成功几次判定恢复
+lb_maxconn: 4096                                          # HAProxy 全局最大并发连接数
+lb_allow_k8s_ports: false                                 # false=与 k8s_master 共部署时禁止监听 6443/2379 等端口
+
+# ---- [4. L4 TCP 负载（K8s 与非 K8s 通用）] ----
+lb_l4_services:
+  - name: k8s-apiserver
+    listen_port: 16443
+    balance: roundrobin
+    backends_group: k8s_master
+    backend_port: 6443
+    check: tcp
+    timeout_client: 4h
+    timeout_server: 4h
+# 更多示例（按需取消注释）：
+#   - name: ingress-https
+#     vip: biz                    # 可选：绑定到指定 VIP 名称或 IP（空=监听所有地址 *）
+#     listen_port: 443
+#     balance: roundrobin
+#     backends_group: k8s_worker
+#     backend_port: 30443
+#     check: tcp
+#     proxy_protocol: false
+#   - name: harbor-pg
+#     listen_port: 5432
+#     balance: leastconn
+#     backends:
+#       - 10.50.1.51:5432
+#       - 10.50.1.52:5432
+#     check: tcp
+
+# ---- [5. L7 HTTP / HTTPS 负载（域名 / Path 路由 + TLS 证书合并下发）] ----
+lb_l7_services: []
+# 示例（按需取消注释）：
+# lb_l7_services:
+#   - name: web-http
+#     listen_port: 80
+#     https: false
+#     redirect_https: false
+#     routes:
+#       - name: harbor
+#         host: harbor.internal
+#         backends: ["10.50.1.60:8080"]
+#       - name: app-api
+#         host: app.internal
+#         path_prefix: /api
+#         balance: leastconn
+#         backends: ["10.50.1.71:8080", "10.50.1.72:8080"]
+#       - name: fallback
+#         default: true
+#         backends: ["10.50.1.80:80"]
+#   - name: web-https
+#     listen_port: 443
+#     https: true
+#     tls:
+#       cert_file: files/certs/wildcard.crt   # 或直接使用 pem_file: files/certs/wildcard.pem
+#       key_file: files/certs/wildcard.key
+#     routes:
+#       - name: app
+#         host: "*.internal"
+#         backends: ["10.50.1.71:8080", "10.50.1.72:8080"]

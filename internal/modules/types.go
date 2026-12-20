@@ -42,6 +42,15 @@ type PortsInfo struct {
 	PortRange string
 }
 
+// LBInfo summarizes host LB runtime/VIP status facts.
+type LBInfo struct {
+	Runtime    string
+	HAProxy    string
+	Keepalived string
+	VIPs       string
+	Drain      string
+}
+
 // HostReport aggregates all check findings and summaries for a single host.
 type HostReport struct {
 	Name        string
@@ -50,6 +59,7 @@ type HostReport struct {
 	TimeInfo    TimeInfo
 	RuntimeInfo RuntimeInfo
 	PortsInfo   PortsInfo
+	LBInfo      LBInfo
 	Sections    map[string]map[string]string
 	Err         error
 }
@@ -95,6 +105,15 @@ func BuiltinModules() []ModuleMeta {
 			Apply:   false,
 			Default: true,
 			Risk:    "low",
+		},
+		{
+			Name:    "lb",
+			Title:   "高可用负载均衡",
+			Summary: "检查并部署脱离 K8s 的容器化 HAProxy + Keepalived 单播 VRRP 高可用 LB（默认 16443，支持 L4/L7 与多 VIP）",
+			Check:   true,
+			Apply:   true,
+			Default: false,
+			Risk:    "medium",
 		},
 	}
 }

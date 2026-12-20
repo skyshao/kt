@@ -101,6 +101,7 @@ func printCheckUsage(w io.Writer) {
 
 func (a *appContext) cmdCheck(args []string, stdout, stderr io.Writer) int {
 	targetPat := "all"
+	groupExplicit := false
 	invPath := ""
 	forks := 0
 	strict := false
@@ -121,6 +122,7 @@ func (a *appContext) cmdCheck(args []string, stdout, stderr io.Writer) int {
 				return 1
 			}
 			targetPat = args[i]
+			groupExplicit = true
 		case "-i", "--inventory":
 			i++
 			if i >= len(args) {
@@ -182,6 +184,9 @@ func (a *appContext) cmdCheck(args []string, stdout, stderr io.Writer) int {
 	}
 	if !strictSet {
 		strict = cfg.PrepStrict
+	}
+	if !groupExplicit && len(selected) == 1 && selected[0] == "lb" {
+		targetPat = cfg.LBGroup
 	}
 
 	hosts, err := inv.MatchHosts(targetPat)
@@ -302,7 +307,7 @@ func resolveCheckModules(metas []modules.ModuleMeta, requested []string) ([]stri
 func printApplyUsage(w io.Writer) {
 	fmt.Fprint(w, `用法: kt apply <模块1,模块2> [选项]
 
-支持 apply 的模块: time, runtime
+支持 apply 的模块: time, runtime, lb
 
 参数:
   -g, --group TARGET     目标主机（默认 all）
@@ -318,6 +323,7 @@ func printApplyUsage(w io.Writer) {
 
 func (a *appContext) cmdApply(args []string, stdout, stderr io.Writer) int {
 	targetPat := "all"
+	groupExplicit := false
 	invPath := ""
 	forks := 0
 	dryRun := false
@@ -335,6 +341,7 @@ func (a *appContext) cmdApply(args []string, stdout, stderr io.Writer) int {
 		case "-g", "--group":
 			i++
 			targetPat = args[i]
+			groupExplicit = true
 		case "-i", "--inventory":
 			i++
 			invPath = args[i]
@@ -380,7 +387,7 @@ func (a *appContext) cmdApply(args []string, stdout, stderr io.Writer) int {
 	}
 
 	for _, m := range modTokens {
-		if m != "time" && m != "runtime" {
+		if m != "time" && m != "runtime" && m != "lb" {
 			logErr(stderr, fmt.Sprintf("模块 %s 不支持 apply（请用 kt check %s 或 kt run）", m, m))
 			return 1
 		}
@@ -397,6 +404,9 @@ func (a *appContext) cmdApply(args []string, stdout, stderr io.Writer) int {
 	}
 	if forks <= 0 {
 		forks = cfg.ExecDefaultForks
+	}
+	if !groupExplicit && len(modTokens) == 1 && modTokens[0] == "lb" {
+		targetPat = cfg.LBGroup
 	}
 
 	hosts, err := inv.MatchHosts(targetPat)
@@ -443,6 +453,8 @@ func (a *appContext) cmdApply(args []string, stdout, stderr io.Writer) int {
 			outs, applyErr = modules.RunApplyTime(context.Background(), pool, hosts, targets, inv, cfg, a.rootDir, a.runID, forks, dryRun, showDiff)
 		case "runtime":
 			outs, applyErr = modules.RunApplyRuntime(context.Background(), pool, hosts, targets, cfg, ledger, a.rootDir, a.runID, forks, dryRun, showDiff)
+		case "lb":
+			outs, applyErr = modules.RunApplyLB(context.Background(), pool, hosts, targets, inv, cfg, a.rootDir, a.runID, forks, dryRun, showDiff)
 		}
 
 		for _, o := range outs {
@@ -467,6 +479,9 @@ func (a *appContext) cmdApply(args []string, stdout, stderr io.Writer) int {
 				if mod == "runtime" {
 					hr.RuntimeInfo = o.Report.RuntimeInfo
 				}
+				if mod == "lb" {
+					hr.LBInfo = o.Report.LBInfo
+				}
 			}
 		}
 		if applyErr != nil {
@@ -481,7 +496,7 @@ func (a *appContext) cmdApply(args []string, stdout, stderr io.Writer) int {
 			allReps = append(allReps, *reportMap[h.Name])
 		}
 		_, _, _, _, _ = modules.WriteReport(a.rootDir, a.runID, "apply", cfg.ReportTitle, allReps, map[string]string{
-			"time": "时区与时间同步", "runtime": "容器运行时",
+			"time": "时区与时间同步", "runtime": "容器运行时", "lb": "高可用负载均衡",
 		})
 	}
 

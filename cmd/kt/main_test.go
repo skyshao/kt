@@ -115,7 +115,7 @@ func TestPhase2CommandsSmoke(t *testing.T) {
 	if rc := runCLI([]string{"list", "--long"}, &out, &errBuf); rc != 0 {
 		t.Fatalf("list --long failed rc=%d: %s", rc, errBuf.String())
 	}
-	if !strings.Contains(out.String(), "time") || !strings.Contains(out.String(), "runtime") || !strings.Contains(out.String(), "ports") {
+	if !strings.Contains(out.String(), "time") || !strings.Contains(out.String(), "runtime") || !strings.Contains(out.String(), "ports") || !strings.Contains(out.String(), "lb") {
 		t.Fatalf("unexpected list output:\n%s", out.String())
 	}
 
@@ -195,5 +195,63 @@ func TestPhase3SyncAndImagesCLI(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "node2") {
 		t.Fatalf("unexpected images load --list-hosts output:\n%s", out.String())
+	}
+}
+
+func TestLBCLISmoke(t *testing.T) {
+	root := filepath.Join("..", "..")
+	t.Setenv("KT_ROOT", root)
+	invExample := filepath.Join(root, "inventory", "hosts.yml.example")
+
+	var out, errBuf bytes.Buffer
+	// check lb defaults to k8s_master
+	if rc := runCLI([]string{"check", "lb", "-i", invExample, "--list-hosts"}, &out, &errBuf); rc != 0 {
+		t.Fatalf("check lb --list-hosts failed rc=%d: %s", rc, errBuf.String())
+	}
+	if !strings.Contains(out.String(), "master1") || strings.Contains(out.String(), "node2") {
+		t.Fatalf("expected check lb to target k8s_master only, got:\n%s", out.String())
+	}
+
+	// apply lb defaults to k8s_master
+	out.Reset()
+	errBuf.Reset()
+	if rc := runCLI([]string{"apply", "lb", "-i", invExample, "--list-hosts"}, &out, &errBuf); rc != 0 {
+		t.Fatalf("apply lb --list-hosts failed rc=%d: %s", rc, errBuf.String())
+	}
+	if !strings.Contains(out.String(), "master1") || strings.Contains(out.String(), "node2") {
+		t.Fatalf("expected apply lb to target k8s_master only, got:\n%s", out.String())
+	}
+
+	// lb -h
+	out.Reset()
+	errBuf.Reset()
+	if rc := runCLI([]string{"lb", "-h"}, &out, &errBuf); rc != 0 || !strings.Contains(out.String(), "switch") || !strings.Contains(out.String(), "uninstall") {
+		t.Fatalf("lb -h failed rc=%d out=%s err=%s", rc, out.String(), errBuf.String())
+	}
+
+	// lb status --list-hosts
+	out.Reset()
+	errBuf.Reset()
+	if rc := runCLI([]string{"lb", "status", "-i", invExample, "--list-hosts"}, &out, &errBuf); rc != 0 || !strings.Contains(out.String(), "master1") || strings.Contains(out.String(), "node2") {
+		t.Fatalf("lb status --list-hosts unexpected rc=%d out=%s err=%s", rc, out.String(), errBuf.String())
+	}
+
+	// lb uninstall --list-hosts & --dry-run
+	out.Reset()
+	errBuf.Reset()
+	if rc := runCLI([]string{"lb", "uninstall", "-i", invExample, "--dry-run"}, &out, &errBuf); rc != 0 || !strings.Contains(out.String(), "master1") {
+		t.Fatalf("lb uninstall --dry-run unexpected rc=%d out=%s err=%s", rc, out.String(), errBuf.String())
+	}
+
+	// lb switch validation
+	out.Reset()
+	errBuf.Reset()
+	if rc := runCLI([]string{"lb", "switch"}, &out, &errBuf); rc == 0 {
+		t.Fatalf("expected lb switch without host to fail")
+	}
+	out.Reset()
+	errBuf.Reset()
+	if rc := runCLI([]string{"lb", "switch", "master1", "--to", "master2"}, &out, &errBuf); rc == 0 {
+		t.Fatalf("expected lb switch with both positional and --to to fail")
 	}
 }

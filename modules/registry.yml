@@ -34,3 +34,12 @@ modules:
     default: true
     needs: []
     risk: low
+
+  - name: lb
+    title: 高可用负载均衡
+    summary: 检查并部署脱离 K8s 的容器化 HAProxy + Keepalived 单播 VRRP 高可用 LB（默认 16443，支持 L4/L7 与多 VIP）
+    check: true
+    apply: true
+    default: false
+    needs: []
+    risk: medium

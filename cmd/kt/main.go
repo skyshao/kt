@@ -130,6 +130,8 @@ func runCLI(args []string, stdout, stderr io.Writer) int {
 		return app.cmdCheck(rest, stdout, stderr)
 	case "apply":
 		return app.cmdApply(rest, stdout, stderr)
+	case "lb":
+		return app.cmdLB(rest, stdout, stderr)
 	case "disk":
 		return app.cmdDisk(rest, stdout, stderr)
 	case "backup":
@@ -167,7 +169,8 @@ func printMainHelp(w io.Writer) {
   init       初始化主机清单与加密登录台账（vault.yml）
   list       列出内置与自定义检查/配置模块
   check      只读检查并生成报告与终端概览（支持 custom/checks/*.yml）
-  apply      按需落盘配置并自动备份（time / runtime）
+  apply      按需落盘配置并自动备份（time / runtime / lb）
+  lb         高可用负载均衡运维（status / switch / uninstall）
   disk       磁盘盘点与安全初始化（ls / init）
   backup     备份查看与一键回滚（list / show / restore）
   run        执行 custom/tasks/*.yml 自定义批量任务
@@ -202,6 +205,9 @@ func printSubHelp(sub string, stdout, stderr io.Writer) int {
 		return 0
 	case "apply":
 		printApplyUsage(stdout)
+		return 0
+	case "lb":
+		printLBUsage(stdout)
 		return 0
 	case "disk":
 		printDiskUsage(stdout)

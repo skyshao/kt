@@ -68,6 +68,64 @@ func TestLoadRepoConfigAndValidate(t *testing.T) {
 	if cfg.SyncTransport != "auto" || cfg.SyncForks != 3 || cfg.DiskFS != "xfs" || cfg.ExecDefaultForks != 50 {
 		t.Fatalf("unexpected sync/disk/exec defaults: %+v", cfg)
 	}
+	if cfg.LBGroup != "k8s_master" || cfg.LBContainerdNS != "kt-lb" || len(cfg.LBL4Services) != 1 || cfg.LBL4Services[0].ListenPort != 16443 {
+		t.Fatalf("unexpected lb defaults: group=%q ns=%q l4=%+v", cfg.LBGroup, cfg.LBContainerdNS, cfg.LBL4Services)
+	}
+}
+
+func TestLBConfigValidation(t *testing.T) {
+	// Single VIP + Multi-VIP resolution
+	cfg := DefaultConfig()
+	cfg.LBEnabled = true
+	cfg.LBVIP = "10.50.1.250/24"
+	cfg.LBL4Services = []LBL4Service{{Name: "k8s-api", ListenPort: 16443, BackendsGroup: "k8s_master", BackendPort: 6443}}
+	vips, err := cfg.ResolveLBVIPs()
+	if err != nil || len(vips) != 1 || vips[0].Address != "10.50.1.250" || vips[0].Prefix != 24 {
+		t.Fatalf("unexpected single VIP resolution: %+v err=%v", vips, err)
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("expected valid LB config, got: %v", err)
+	}
+
+	// K8s 6443 port guard on k8s_master
+	badPort := *cfg
+	badPort.LBL4Services = []LBL4Service{{Name: "k8s-api", ListenPort: 6443, BackendsGroup: "k8s_master", BackendPort: 6443}}
+	if err := badPort.Validate(); err == nil {
+		t.Fatalf("expected 6443 co-location port conflict error")
+	}
+
+	// nopreempt + non-zero weight trap
+	badWeight := *cfg
+	badWeight.LBPreempt = false
+	badWeight.LBCheckWeight = -20
+	if err := badWeight.Validate(); err == nil {
+		t.Fatalf("expected nopreempt + weight != 0 rejection")
+	}
+
+	// Multi-VIP with duplicate VRID
+	dupVRID := *cfg
+	dupVRID.LBVIPs = []LBVIPConfig{{Name: "biz", Address: "10.50.1.251", VRID: 51}}
+	if err := dupVRID.Validate(); err == nil {
+		t.Fatalf("expected duplicate VRID error")
+	}
+
+	// Auth pass length > 8
+	badAuth := *cfg
+	badAuth.LBAuthPass = "123456789"
+	if err := badAuth.Validate(); err == nil {
+		t.Fatalf("expected auth_pass > 8 error")
+	}
+
+	// Same port on two different specific VIPs is allowed
+	multiOK := *cfg
+	multiOK.LBVIPs = []LBVIPConfig{{Name: "biz", Address: "10.50.1.251", VRID: 52}}
+	multiOK.LBL4Services = []LBL4Service{
+		{Name: "api1", VIP: "primary", ListenPort: 16443, BackendsGroup: "k8s_master", BackendPort: 6443},
+		{Name: "api2", VIP: "biz", ListenPort: 16443, Backends: []string{"10.50.1.90:6443"}},
+	}
+	if err := multiOK.Validate(); err != nil {
+		t.Fatalf("expected distinct VIPs sharing port to succeed, got: %v", err)
+	}
 }
 
 func TestConfigValidationErrors(t *testing.T) {
