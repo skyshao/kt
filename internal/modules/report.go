@@ -231,7 +231,7 @@ func emptyDash(s string) string {
 	return s
 }
 
-// RenderOverview renders the CJK-width-aligned terminal overview table matching lib/summary.py.
+// RenderOverview renders the CJK-width-aligned terminal overview table.
 func RenderOverview(reports []HostReport, reportRelPath string, color bool) string {
 	sorted := make([]HostReport, len(reports))
 	copy(sorted, reports)

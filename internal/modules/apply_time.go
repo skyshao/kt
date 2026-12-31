@@ -22,6 +22,13 @@ type ApplyHostOutcome struct {
 	Report  HostReport
 }
 
+func formatChronyServerLine(target string, forceFastPoll bool) string {
+	if forceFastPoll || net.ParseIP(strings.TrimSpace(target)) != nil {
+		return fmt.Sprintf("server %s iburst minpoll 4 maxpoll 6\n", target)
+	}
+	return fmt.Sprintf("server %s iburst\n", target)
+}
+
 // RenderChronyConf renders chrony.conf for the node.
 func RenderChronyConf(h config.Host, cfg *config.Config, inv *config.Inventory, runID string) string {
 	srvHost, srvIP := ResolveLocalNTPServer(h, inv)
@@ -34,17 +41,17 @@ func RenderChronyConf(h config.Host, cfg *config.Config, inv *config.Inventory, 
 	if cfg.TimeNTPMode == "local" && isServer {
 		sb.WriteString("# 本机是内网时间源：向上游取时，同时对内网提供授时\n")
 		for _, s := range cfg.TimeNTPUpstreams {
-			sb.WriteString(fmt.Sprintf("server %s iburst\n", s))
+			sb.WriteString(formatChronyServerLine(s, true))
 		}
 		sb.WriteString(fmt.Sprintf("allow %s\n", cfg.TimeNTPAllowCIDR))
 		sb.WriteString("local stratum 10\n")
 	} else if cfg.TimeNTPMode == "local" {
 		sb.WriteString("# 内网时间客户端：只信任内网时间源\n")
-		sb.WriteString(fmt.Sprintf("server %s iburst\n", srvIP))
+		sb.WriteString(formatChronyServerLine(srvIP, true))
 	} else {
 		sb.WriteString("# external 模式：直接指向上游\n")
 		for _, s := range cfg.TimeNTPUpstreams {
-			sb.WriteString(fmt.Sprintf("server %s iburst\n", s))
+			sb.WriteString(formatChronyServerLine(s, false))
 		}
 		if cfg.TimeNTPFallbackPublic {
 			sb.WriteString("# 公网兜底（纯内网环境请把 time_ntp_fallback_public 置为 false）\n")
@@ -281,6 +288,7 @@ func RunApplyTime(
 			post.WriteString(fmt.Sprintf("systemctl restart %s\n", sshpool.ShellQuote(svc+".service")))
 		}
 		if family == "chrony" {
+			post.WriteString("chronyc burst 4/4 >/dev/null 2>&1 || true\n")
 			post.WriteString("chronyc makestep >/dev/null 2>&1 || true\n")
 		} else if family == "timesyncd" {
 			post.WriteString("timedatectl set-ntp true >/dev/null 2>&1 || true\n")

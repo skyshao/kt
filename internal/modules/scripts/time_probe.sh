@@ -98,11 +98,21 @@ to_sec() {
 }
 
 if [ "$family" = "chrony" ] && command -v chronyc >/dev/null 2>&1; then
-  raw_off="$(chronyc tracking 2>/dev/null | awk -F: '/System time/{gsub(/^ +| +$/,"",$2); split($2,a," "); print a[1]; exit}')"
-  off="$(to_sec "$raw_off")"
+  trk_csv="$(chronyc -n -c tracking 2>/dev/null || true)"
+  if [ -n "$trk_csv" ]; then
+    raw_off="$(printf '%s\n' "$trk_csv" | awk -F, 'NR==1{print $5}')"
+    off="$(to_sec "$raw_off")"
+    kv chrony_stratum "$(printf '%s\n' "$trk_csv" | awk -F, 'NR==1{print $3}')"
+    c_ref="$(printf '%s\n' "$trk_csv" | awk -F, 'NR==1{if($2!="") print $2; else print $1}')"
+    kv chrony_ref "$c_ref"
+    kv chrony_leap "$(printf '%s\n' "$trk_csv" | awk -F, 'NR==1{print $14}')"
+  else
+    raw_off="$(chronyc tracking 2>/dev/null | awk -F: '/System time/{gsub(/^ +| +$/,"",$2); split($2,a," "); print a[1]; exit}')"
+    off="$(to_sec "$raw_off")"
+    kv chrony_stratum "$(chronyc tracking 2>/dev/null | awk -F: '/Stratum/{gsub(/ /,"",$2); print $2; exit}')"
+    kv chrony_ref "$(chronyc tracking 2>/dev/null | awk -F: '/Reference ID/{gsub(/^ +| +$/,"",$2); print $2; exit}')"
+  fi
   sources="$(chronyc -n sources 2>/dev/null | awk 'NR>2 && $2!=""{print $2}' | paste -sd, -)"
-  kv chrony_stratum "$(chronyc tracking 2>/dev/null | awk -F: '/Stratum/{gsub(/ /,"",$2); print $2; exit}')"
-  kv chrony_ref "$(chronyc tracking 2>/dev/null | awk -F: '/Reference ID/{gsub(/^ +| +$/,"",$2); print $2; exit}')"
 elif [ "$family" = "ntpd" ] && command -v ntpq >/dev/null 2>&1; then
   # ntpq -pn 第 9 列 offset 单位是毫秒；优先取当前同步源（* 开头）
   raw_ms="$(ntpq -pn 2>/dev/null | awk '/^\*/{print $9; exit}')"

@@ -174,12 +174,35 @@ func TestRenderHAProxyKeepalivedAndUnits(t *testing.T) {
 	}
 
 	chkScript := RenderCheckHAProxyScript(cfg)
-	if !strings.Contains(chkScript, "drain.all") || !strings.Contains(chkScript, "/healthz") {
+	if !strings.Contains(chkScript, "drain.all") || !strings.Contains(chkScript, "/healthz") ||
+		!strings.Contains(chkScript, "--noproxy '*'") || !strings.Contains(chkScript, "http_proxy= https_proxy=") {
 		t.Fatalf("unexpected check_haproxy.sh:\n%s", chkScript)
 	}
 
+	mp := resolveLBManagedPaths("")
+	if mp.DataDir != "/etc/kt-lb" {
+		t.Fatalf("expected default DataDir /etc/kt-lb, got %q", mp.DataDir)
+	}
+	core := mp.CoreFiles()
+	if len(core) != 6 {
+		t.Fatalf("expected 6 managed core files, got %d: %v", len(core), core)
+	}
+	joined := strings.Join(core, "\n")
+	for _, want := range []string{
+		"/etc/systemd/system/kt-lb-haproxy.service",
+		"/etc/systemd/system/kt-lb-keepalived.service",
+		"/etc/kt-lb/haproxy/haproxy.cfg",
+		"/etc/kt-lb/keepalived/keepalived.conf",
+		"/etc/kt-lb/keepalived/check_haproxy.sh",
+		"/etc/sysctl.d/99-kt-lb.conf",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("CoreFiles missing %q: %v", want, core)
+		}
+	}
+
 	haCtr := RenderHAProxySystemdUnit("containerd", "/usr/bin/ctr", cfg)
-	if !strings.Contains(haCtr, "ctr -n kt-lb run --rm --net-host --user 0") || !strings.Contains(haCtr, "--rlimit-nofile 65536:65536") || !strings.Contains(haCtr, "SIGUSR2") || !strings.Contains(haCtr, "task rm -f") {
+	if !strings.Contains(haCtr, "ctr -n kt-lb run --rm --net-host --user 0 --cap-add CAP_SYS_RESOURCE") || !strings.Contains(haCtr, "LimitNOFILE=65536") || strings.Contains(haCtr, "--rlimit-nofile") || !strings.Contains(haCtr, "SIGUSR2") || !strings.Contains(haCtr, "task rm -f") {
 		t.Fatalf("unexpected containerd haproxy unit:\n%s", haCtr)
 	}
 	kaCtr := RenderKeepalivedSystemdUnit("containerd", "/usr/bin/ctr", cfg)

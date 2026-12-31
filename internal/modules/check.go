@@ -392,7 +392,7 @@ func stripShebang(s string) string {
 
 var floatRe = regexp.MustCompile(`^-?[0-9.]+([eE][-+]?[0-9]+)?$`)
 
-// ResolveLocalNTPServer implements roles/time/defaults/main.yml time_ntp_server_host/ip resolution.
+// ResolveLocalNTPServer resolves the local NTP server host and IP (ntp_server > k8s_master > all > self).
 func ResolveLocalNTPServer(h config.Host, inv *config.Inventory) (hostName, ip string) {
 	var candidates []string
 	if inv != nil {
@@ -411,7 +411,7 @@ func ResolveLocalNTPServer(h config.Host, inv *config.Inventory) (hostName, ip s
 	return hostName, ip
 }
 
-// EvaluateTime evaluates time_probe.sh output in Go memory matching roles/time/tasks/check.yml.
+// EvaluateTime evaluates time_probe.sh output in Go memory.
 func EvaluateTime(h config.Host, probe map[string]string, cfg *config.Config, inv *config.Inventory) ([]Finding, TimeInfo) {
 	if probe == nil {
 		probe = map[string]string{}
@@ -454,14 +454,25 @@ func EvaluateTime(h config.Host, probe map[string]string, cfg *config.Config, in
 
 	synced := get("ntp_synced", "unknown")
 	syncLvl := "fail"
+	syncDetailExtra := ""
 	syncSuffix := "  ← 未同步；时钟漂移会导致 etcd 选举抖动与证书异常"
 	if synced == "yes" || synced == "true" || synced == "1" {
 		syncLvl = "ok"
 		syncSuffix = ""
-	} else if probe["ntp_active"] == "active" {
-		syncLvl = "warn"
+	} else if family == "chrony" && strings.EqualFold(probe["chrony_leap"], "Normal") &&
+		probe["chrony_ref"] != "" && probe["chrony_ref"] != "00000000" && probe["chrony_ref"] != "7F7F0101" {
+		syncLvl = "ok"
+		syncDetailExtra = fmt.Sprintf("（chrony Leap=Normal, Ref=%s）", probe["chrony_ref"])
+		syncSuffix = ""
+	} else {
+		if family == "chrony" && probe["chrony_leap"] != "" {
+			syncDetailExtra = fmt.Sprintf("（chrony Leap=%s）", probe["chrony_leap"])
+		}
+		if probe["ntp_active"] == "active" {
+			syncLvl = "warn"
+		}
 	}
-	add(syncLvl, "同步状态", fmt.Sprintf("NTPSynchronized=%s%s", synced, syncSuffix))
+	add(syncLvl, "同步状态", fmt.Sprintf("NTPSynchronized=%s%s%s", synced, syncDetailExtra, syncSuffix))
 
 	rawOff := get("ntp_offset_sec", "unknown")
 	offLvl := "warn"
@@ -522,7 +533,7 @@ func EvaluateTime(h config.Host, probe map[string]string, cfg *config.Config, in
 	return fs, ti
 }
 
-// EvaluateRuntime evaluates runtime_probe.sh + certs output matching roles/runtime/tasks/check.yml.
+// EvaluateRuntime evaluates runtime_probe.sh and certs.d probe output.
 func EvaluateRuntime(h config.Host, probe map[string]string, certsSec map[string]string, cfg *config.Config, effRegs []EffectiveRegistry) ([]Finding, RuntimeInfo) {
 	if probe == nil {
 		probe = map[string]string{}
@@ -726,7 +737,7 @@ func splitHostPorts(h config.Host, cfg *config.Config) (tcpPorts, udpPorts []str
 	return tcpPorts, udpPorts
 }
 
-// EvaluatePorts evaluates ports_probe.sh output matching roles/ports/tasks/check.yml.
+// EvaluatePorts evaluates ports_probe.sh output.
 func EvaluatePorts(h config.Host, probe map[string]string, cfg *config.Config) ([]Finding, PortsInfo) {
 	if probe == nil {
 		probe = map[string]string{}

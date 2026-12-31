@@ -21,3 +21,6 @@ bin/kt.exe
 
 # ---- 保留目录占位 ----
 !**/.gitkeep
+
+# ---- Windows / Google Drive 同步元数据 ----
+desktop.ini

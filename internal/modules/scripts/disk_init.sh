@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ============================================================================
-# 远端磁盘安全预检、格式化与挂载脚本（由 play-disk.yml 的 disk-init 调用）
+# 远端磁盘安全预检、格式化与挂载脚本（由 kt disk init 调用）
 # 输出固定状态行：KT_DISK_STATE=<READY|SKIP|FIX_FSTAB|BLOCKED>
 #
 # 安全红线：

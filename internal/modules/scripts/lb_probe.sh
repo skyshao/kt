@@ -114,10 +114,10 @@ kv keepalived_unit_enabled "$(systemctl is-enabled kt-lb-keepalived.service 2>/d
 http_get_local() {
   local path="$1"
   if command -v curl >/dev/null 2>&1; then
-    curl -fsS --max-time 2 "http://${stats_bind}:${stats_port}${path}" 2>/dev/null
+    curl -fsS --noproxy '*' --max-time 2 "http://${stats_bind}:${stats_port}${path}" 2>/dev/null
     return $?
   elif command -v wget >/dev/null 2>&1; then
-    wget -qO- -T 2 "http://${stats_bind}:${stats_port}${path}" 2>/dev/null
+    http_proxy= https_proxy= HTTP_PROXY= HTTPS_PROXY= all_proxy= ALL_PROXY= wget -qO- -T 2 "http://${stats_bind}:${stats_port}${path}" 2>/dev/null
     return $?
   elif command -v nc >/dev/null 2>&1; then
     printf 'GET %s HTTP/1.0\r\nHost: %s\r\n\r\n' "$path" "$stats_bind" | nc -w 2 "$stats_bind" "$stats_port" 2>/dev/null

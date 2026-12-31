@@ -309,8 +309,8 @@ func RunApplyLB(
 	}
 
 	// Pre-load and validate all L7 TLS certificates on control machine before touching nodes.
-	dataDir := strings.TrimRight(cfg.LBDataDir, "/")
-	certsDir := path.Join(dataDir, "haproxy", "certs")
+	mp := resolveLBManagedPaths(cfg.LBDataDir)
+	certsDir := mp.CertsDir
 	certContents := make(map[string][]byte)
 	certPaths := make(map[string][]string)
 	for _, svc := range cfg.LBL7Services {
@@ -336,11 +336,11 @@ func RunApplyLB(
 		hostByName[h.Name] = h
 	}
 
-	haUnitPath := "/etc/systemd/system/" + lbHAProxyUnitName
-	kaUnitPath := "/etc/systemd/system/" + lbKeepalivedUnitName
-	haCfgPath := path.Join(dataDir, "haproxy", "haproxy.cfg")
-	kaCfgPath := path.Join(dataDir, "keepalived", "keepalived.conf")
-	chkScriptPath := path.Join(dataDir, "keepalived", "check_haproxy.sh")
+	haUnitPath := mp.HAProxyUnitPath
+	kaUnitPath := mp.KeepalivedUnitPath
+	haCfgPath := mp.HAProxyCfgPath
+	kaCfgPath := mp.KeepalivedCfgPath
+	chkScriptPath := mp.CheckScriptPath
 	chkScriptContent := []byte(RenderCheckHAProxyScript(cfg))
 	sysctlContent := []byte(RenderSysctlLBConf())
 
@@ -612,9 +612,9 @@ func buildWaitHealthzCmd(cfg *config.Config) string {
 	return fmt.Sprintf(`ok=0
 for _i in 1 2 3 4 5; do
   if command -v curl >/dev/null 2>&1; then
-    curl -fsS --max-time 1 http://%s:%d/healthz >/dev/null 2>&1 && { ok=1; break; }
+    curl -fsS --noproxy '*' --max-time 1 http://%s:%d/healthz >/dev/null 2>&1 && { ok=1; break; }
   elif command -v wget >/dev/null 2>&1; then
-    wget -qO- -T 1 http://%s:%d/healthz >/dev/null 2>&1 && { ok=1; break; }
+    http_proxy= https_proxy= HTTP_PROXY= HTTPS_PROXY= all_proxy= ALL_PROXY= wget -qO- -T 1 http://%s:%d/healthz >/dev/null 2>&1 && { ok=1; break; }
   elif [ -x /bin/bash ]; then
     /bin/bash -c 'exec 3<>/dev/tcp/%s/%d; printf "GET /healthz HTTP/1.0\r\nHost: %s\r\n\r\n" >&3; head -n 1 <&3 | grep -qi "200 OK"' >/dev/null 2>&1 && { ok=1; break; }
   fi
@@ -1129,11 +1129,9 @@ func RunLBUninstall(
 		}
 	}
 
-	haUnitPath := "/etc/systemd/system/" + lbHAProxyUnitName
-	kaUnitPath := "/etc/systemd/system/" + lbKeepalivedUnitName
-	haCfgPath := path.Join(dataDir, "haproxy", "haproxy.cfg")
-	kaCfgPath := path.Join(dataDir, "keepalived", "keepalived.conf")
-	chkScriptPath := path.Join(dataDir, "keepalived", "check_haproxy.sh")
+	mp := resolveLBManagedPaths(cfg.LBDataDir)
+	haUnitPath := mp.HAProxyUnitPath
+	kaUnitPath := mp.KeepalivedUnitPath
 
 	if dryRun {
 		var outs []LBUninstallOutcome
@@ -1154,9 +1152,7 @@ func RunLBUninstall(
 	results := sshpool.RunBatch(ctx, targets, forks, func(ctx context.Context, t sshpool.Target) (LBUninstallOutcome, error) {
 		out := LBUninstallOutcome{Host: t.Name}
 		// 1. Backup existing configs/units before uninstall
-		_, _, _ = tx.BackupFiles(ctx, pool, t, rootDir, "lb", runID, []string{
-			haUnitPath, kaUnitPath, haCfgPath, kaCfgPath, chkScriptPath, lbSysctlPath,
-		})
+		_, _, _ = tx.BackupFiles(ctx, pool, t, rootDir, "lb", runID, mp.CoreFiles())
 
 		// 2. Stop Keepalived first (graceful VIP release), then HAProxy
 		var sb strings.Builder
@@ -1179,7 +1175,7 @@ func RunLBUninstall(
 		sb.WriteString("systemctl daemon-reload >/dev/null 2>&1 || true\n")
 		if purge {
 			sb.WriteString(fmt.Sprintf("rm -rf %s\n", sshpool.ShellQuote(dataDir)))
-			sb.WriteString(fmt.Sprintf("rm -f %s\n", sshpool.ShellQuote(lbSysctlPath)))
+			sb.WriteString(fmt.Sprintf("rm -f %s\n", sshpool.ShellQuote(mp.SysctlPath)))
 		}
 		res, execErr := pool.Exec(ctx, t, sb.String(), sshpool.ExecOpts{Become: true, Timeout: 45 * time.Second})
 		if execErr != nil {

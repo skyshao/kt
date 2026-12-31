@@ -52,7 +52,7 @@ type HostCred struct {
 	Become         bool
 }
 
-// PreflightCode mirrors the legacy preflight status codes in lib/common.sh.
+// PreflightCode represents vault ledger preflight status codes.
 type PreflightCode int
 
 const (

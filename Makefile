@@ -1,10 +1,15 @@
 REV := $(shell git rev-parse --short HEAD 2>/dev/null || echo dev)
 LDFLAGS := -s -w -X main.gitRev=$(REV)
 
-.PHONY: build build-all test clean
+.PHONY: build build-all vet test verify clean
+
+vet:
+	go vet -buildvcs=false ./...
 
 test:
 	go test -p 1 -count=1 -buildvcs=false ./...
+
+verify: vet test
 
 build:
 	mkdir -p bin

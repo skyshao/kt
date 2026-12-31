@@ -5,6 +5,7 @@ import (
 	"encoding/csv"
 	"fmt"
 	"io"
+	"path"
 	"regexp"
 	"sort"
 	"strconv"
@@ -20,6 +21,54 @@ const (
 	lbKeepalivedCTRName  = "kt-lb-keepalived"
 	lbSysctlPath         = "/etc/sysctl.d/99-kt-lb.conf"
 )
+
+// lbManagedPaths centralizes all host paths, systemd units, and container names owned by kt lb.
+type lbManagedPaths struct {
+	DataDir            string
+	HAProxyUnit        string
+	KeepalivedUnit     string
+	HAProxyUnitPath    string
+	KeepalivedUnitPath string
+	HAProxyCfgPath     string
+	KeepalivedCfgPath  string
+	CheckScriptPath    string
+	CertsDir           string
+	SysctlPath         string
+	HAProxyCTR         string
+	KeepalivedCTR      string
+}
+
+func resolveLBManagedPaths(dataDir string) lbManagedPaths {
+	dir := strings.TrimRight(strings.TrimSpace(dataDir), "/")
+	if dir == "" {
+		dir = "/etc/kt-lb"
+	}
+	return lbManagedPaths{
+		DataDir:            dir,
+		HAProxyUnit:        lbHAProxyUnitName,
+		KeepalivedUnit:     lbKeepalivedUnitName,
+		HAProxyUnitPath:    "/etc/systemd/system/" + lbHAProxyUnitName,
+		KeepalivedUnitPath: "/etc/systemd/system/" + lbKeepalivedUnitName,
+		HAProxyCfgPath:     path.Join(dir, "haproxy", "haproxy.cfg"),
+		KeepalivedCfgPath:  path.Join(dir, "keepalived", "keepalived.conf"),
+		CheckScriptPath:    path.Join(dir, "keepalived", "check_haproxy.sh"),
+		CertsDir:           path.Join(dir, "haproxy", "certs"),
+		SysctlPath:         lbSysctlPath,
+		HAProxyCTR:         lbHAProxyCTRName,
+		KeepalivedCTR:      lbKeepalivedCTRName,
+	}
+}
+
+func (p lbManagedPaths) CoreFiles() []string {
+	return []string{
+		p.HAProxyUnitPath,
+		p.KeepalivedUnitPath,
+		p.HAProxyCfgPath,
+		p.KeepalivedCfgPath,
+		p.CheckScriptPath,
+		p.SysctlPath,
+	}
+}
 
 // ResolvedLBVIP is an EffectiveLBVIP with host-specific Interface and Prefix populated.
 type ResolvedLBVIP struct {
@@ -639,11 +688,11 @@ HOST="%s"
 PORT="%d"
 URL="http://${HOST}:${PORT}/healthz"
 if command -v curl >/dev/null 2>&1; then
-  curl -fsS --max-time 2 "$URL" >/dev/null 2>&1
+  curl -fsS --noproxy '*' --max-time 2 "$URL" >/dev/null 2>&1
   exit $?
 fi
 if command -v wget >/dev/null 2>&1; then
-  wget -qO- -T 2 "$URL" >/dev/null 2>&1
+  http_proxy= https_proxy= HTTP_PROXY= HTTPS_PROXY= all_proxy= ALL_PROXY= wget -qO- -T 2 "$URL" >/dev/null 2>&1
   exit $?
 fi
 if command -v nc >/dev/null 2>&1; then
@@ -720,7 +769,7 @@ LimitNOFILE=%d
 ExecStartPre=-%s -n %s task kill -s SIGKILL %s
 ExecStartPre=-%s -n %s task rm -f %s
 ExecStartPre=-%s -n %s container rm %s
-ExecStart=%s -n %s run --rm --net-host --user 0 --rlimit-nofile %d:%d --mount type=bind,src=%s/haproxy,dst=/usr/local/etc/haproxy,options=rbind:ro %s %s haproxy -W -db -f /usr/local/etc/haproxy/haproxy.cfg
+ExecStart=%s -n %s run --rm --net-host --user 0 --cap-add CAP_SYS_RESOURCE --mount type=bind,src=%s/haproxy,dst=/usr/local/etc/haproxy,options=rbind:ro %s %s haproxy -W -db -f /usr/local/etc/haproxy/haproxy.cfg
 ExecReload=%s -n %s task kill -s SIGUSR2 %s
 ExecStop=-%s -n %s task kill -s SIGTERM %s
 ExecStopPost=-%s -n %s task rm -f %s
@@ -729,7 +778,7 @@ TimeoutStopSec=15
 
 [Install]
 WantedBy=multi-user.target
-`, ns, nofile, binPath, ns, lbHAProxyCTRName, binPath, ns, lbHAProxyCTRName, binPath, ns, lbHAProxyCTRName, binPath, ns, nofile, nofile, dataDir, img, lbHAProxyCTRName, binPath, ns, lbHAProxyCTRName, binPath, ns, lbHAProxyCTRName, binPath, ns, lbHAProxyCTRName, binPath, ns, lbHAProxyCTRName)
+`, ns, nofile, binPath, ns, lbHAProxyCTRName, binPath, ns, lbHAProxyCTRName, binPath, ns, lbHAProxyCTRName, binPath, ns, dataDir, img, lbHAProxyCTRName, binPath, ns, lbHAProxyCTRName, binPath, ns, lbHAProxyCTRName, binPath, ns, lbHAProxyCTRName, binPath, ns, lbHAProxyCTRName)
 }
 
 // RenderKeepalivedSystemdUnit renders kt-lb-keepalived.service for containerd (ctr) or docker.

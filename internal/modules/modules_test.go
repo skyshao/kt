@@ -100,8 +100,20 @@ func TestTemplatesPatchAndDockerMerge(t *testing.T) {
 	inv := &config.Inventory{Hosts: []config.Host{h}}
 
 	chrony := RenderChronyConf(h, cfg, inv, "r1")
-	if !strings.Contains(chrony, "server 10.0.0.10 iburst") {
+	if !strings.Contains(chrony, "server 10.0.0.10 iburst minpoll 4 maxpoll 6") {
 		t.Fatalf("unexpected chrony.conf:\n%s", chrony)
+	}
+	cfgLocal := *cfg
+	cfgLocal.TimeNTPMode = "local"
+	chronyLocal := RenderChronyConf(h, &cfgLocal, inv, "r1")
+	if !strings.Contains(chronyLocal, "minpoll 4 maxpoll 6") {
+		t.Fatalf("expected local chrony.conf to include minpoll 4 maxpoll 6:\n%s", chronyLocal)
+	}
+	cfgPub := *cfg
+	cfgPub.TimeNTPUpstreams = []string{"ntp.aliyun.com"}
+	chronyPub := RenderChronyConf(h, &cfgPub, inv, "r1")
+	if !strings.Contains(chronyPub, "server ntp.aliyun.com iburst\n") || strings.Contains(chronyPub, "minpoll 4 maxpoll 6") {
+		t.Fatalf("expected public domain chrony.conf without fast poll:\n%s", chronyPub)
 	}
 	ntpd := RenderNTPConf(h, cfg, inv, "r1")
 	if !strings.Contains(ntpd, "server 10.0.0.10 iburst") {
@@ -189,5 +201,34 @@ func TestWriteReportAndOverview(t *testing.T) {
 	ov := RenderOverview(reports, "reports/prep-report-20261210-120000.md", false)
 	if !strings.Contains(ov, "NO-GO") || !strings.Contains(ov, "node1") {
 		t.Fatalf("unexpected overview:\n%s", ov)
+	}
+}
+
+func TestEvaluateTimeChronyTrackingFallback(t *testing.T) {
+	cfg := config.DefaultConfig()
+	h := config.Host{Name: "node1", Addr: "10.0.0.1", Groups: []string{"k8s_worker", "all"}}
+	inv := &config.Inventory{Hosts: []config.Host{h}}
+	probe := map[string]string{
+		"timezone":         cfg.Timezone,
+		"ntp_family":       "chrony",
+		"ntp_service":      "chronyd",
+		"ntp_active":       "active",
+		"ntp_enabled":      "enabled",
+		"ntp_synced":       "unknown",
+		"ntp_offset_sec":   "0.000500",
+		"ntp_conf_servers": "10.0.0.10",
+		"ntp_sources":      "10.0.0.10",
+		"chrony_leap":      "Normal",
+		"chrony_ref":       "10.0.0.10",
+	}
+	fs, _ := EvaluateTime(h, probe, cfg, inv)
+	foundSyncOK := false
+	for _, f := range fs {
+		if f.Item == "同步状态" && f.Level == "ok" && strings.Contains(f.Detail, "chrony Leap=Normal, Ref=10.0.0.10") {
+			foundSyncOK = true
+		}
+	}
+	if !foundSyncOK {
+		t.Fatalf("expected chrony Leap=Normal fallback to mark sync ok, got %+v", fs)
 	}
 }
